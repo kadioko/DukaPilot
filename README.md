@@ -49,6 +49,7 @@ DukaPilot starts as **software + payments + procurement**, then layers working-c
 - **Label printing operations:** [docs/LABEL_PRINTING.md](./docs/LABEL_PRINTING.md) - Printer-independent templates, ZPL/TSPL/EPL/ESC-POS output, product code handling, and hardware approval
 - **Local print bridge:** [dukapilot-print-bridge/README.md](./dukapilot-print-bridge/README.md) - Loopback-only LAN/raw-TCP setup for approved local printer profiles
 - **Quotations:** [docs/QUOTATIONS.md](./docs/QUOTATIONS.md) - Service/project estimates, privacy, accounting rules, deployment checks, and the live demo quotation pipeline
+- **Services in POS:** [docs/POS_SERVICES.md](./docs/POS_SERVICES.md) - Setup, direct service sales, refunds, permissions, cost coverage, and current limits
 - **Merchant Balance:** [docs/MERCHANT_BALANCE_WALLET.md](./docs/MERCHANT_BALANCE_WALLET.md) - Pooled nTZS settlement, isolated business ledgers, safe deposits/withdrawals, fees, and reconciliation
 - **Latest production verification:** [docs/PRODUCTION_VERIFICATION_2026-09-27.md](./docs/PRODUCTION_VERIFICATION_2026-09-27.md) - Treasury settlement backfill, wallet/billing safeguards, complete CI evidence, and live nTZS reconciliation proof
 - **Scaling and Redis:** [docs/SCALING.md](./docs/SCALING.md) - Catalog paging, dashboard history cache, and the optional shared rate-limit setup for multiple Railway instances
@@ -99,6 +100,7 @@ live.
 | **Delivery confirmation** | Supplier orders open Receive Stock so quantities, buying costs, and stock history are captured together |
 | **Customer orders** | Public shop catalog; customers can place orders; merchant manages them |
 | **Quotations and estimates** | Build customer-safe Kiswahili or English quotations for services, projects, labour, materials, and stock; track idempotent deposits/refunds, acceptance, revisions, Daily Close cash handling, reminders, and conversion to one sale without counting a quote as revenue |
+| **Services in POS** | Create saved services in Inventory and sell them directly or alongside physical products without stock movements; unknown costs are flagged in reporting |
 | **Merchant Balance** | Owner-only prepaid balance with nTZS deposits and withdrawals, an amount/phone/fee-bound confirmation, honest balance-effect history, retry-safe settlement, and atomic subscription payment without treating the debit as a shop expense |
 | **Payment reconciliation** | Bank, M-Pesa, Tigo Pesa, Airtel Money, HaloPesa, Cash, Credit |
 | **Settings** | Update shop name, location, category, display name, language, and PIN in one place |

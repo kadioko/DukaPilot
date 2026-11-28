@@ -2,6 +2,8 @@
 
 Shop owners can publish a shop catalog and control visibility product by product.
 
+Saved services from **Inventory > Services** can be sold in POS but are not listed or ordered in the public product catalog. See [Services in POS](./POS_SERVICES.md).
+
 ## Share the shop link
 
 1. Open **Inventory** and choose **Share catalog**, or open **Settings > Shop Details**.

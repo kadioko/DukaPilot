@@ -6,7 +6,7 @@ DukaPilot quotations support service, project, and stock businesses. A quotation
 
 - Custom work lines for materials, labour, transport, design, installation, subcontractors, services, and other charges.
 - Linked inventory lines only deduct stock after an accepted quotation is converted to a sale.
-- A small saved-service catalogue for repeat work such as installation or design fees. It is separate from stock.
+- A saved-service catalogue for repeat work such as installation or design fees. It is separate from stock and can also be managed through **Inventory > Services** and sold directly in POS. See [Services in POS](./POS_SERVICES.md).
 - Customer records scoped to a shop, customer autocomplete, sequential shop-specific quotation numbers, deposits, milestone payments, revisions, acceptance, rejection, archival, and conversion to a DukaPilot sale/debt.
 - Public links use a 32-byte unguessable token and point to an immutable shared revision.
 - The PDF, print view, WhatsApp link, and public view are built only from a public snapshot. They never contain estimated costs, supplier/subcontractor details, markup, estimated profit, private notes, product IDs, staff IDs, or tenant IDs.
@@ -119,7 +119,7 @@ The migration is additive: it creates `customers`, `services`, quotation tables,
 
 - Customer signatures are text confirmation today; a drawn signature/image capture can be added later.
 - Email sharing is recorded as a share method, but sending mail depends on a future transactional email provider.
-- Service catalogue management is API-backed in this release; saved services can be created through `POST /api/quotations/services`. A dedicated catalogue screen is a sensible next small UX iteration.
+- Saved services can be managed in **Inventory > Services** and added to a POS sale without a quotation. Custom quotation-only lines can still be used for one-off work. The saved-service POS limitations are documented in [Services in POS](./POS_SERVICES.md).
 - Quotes are location-scoped. On Pro, each branch keeps its own quotation records;
   the owner can use Branches for a combined sales/profit/expense view. Quotation
   pipeline consolidation is a future reporting enhancement.

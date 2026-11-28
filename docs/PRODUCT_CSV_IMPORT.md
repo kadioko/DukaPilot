@@ -2,6 +2,8 @@
 
 Use **Inventory > Import CSV** when you already have a product list in Excel or Google Sheets.
 
+This workflow imports physical inventory products, not saved services. Add and manage services in **Inventory > Services**; the product CSV import and export do not include them. See [Services in POS](./POS_SERVICES.md).
+
 1. Select **Download CSV template**.
 2. Open it in Excel or Google Sheets.
 3. Add one product per row.

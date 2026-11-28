@@ -44,11 +44,15 @@ test("owner creates a service from inventory on a phone", async ({ page }) => {
     if (path === "/auth/me") return json({ user: { id: "owner-1", name: "Amina", role: "MERCHANT", language: "en", shop: { id: "shop-1", name: "Amina" }, features: {} } });
     if (path === "/services" && req.method() === "POST") { created = req.postDataJSON() as Record<string, unknown>; return json({ service: { id: "wash", ...created } }, 201); }
     if (path === "/services") return json({ services: created ? [{ id: "wash", ...created }] : [], total: created ? 1 : 0 });
+    if (path === "/suppliers") return json({ suppliers: [] });
+    if (path === "/products") return json({ products: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } });
     if (path === "/subscription/status") return json({ status: "active", isActive: true });
     if (path === "/notifications") return json({ unreadCount: 0, notifications: [] });
     return json({});
   });
-  await page.goto("/inventory/services");
+  await page.goto("/inventory");
+  await expect(page.getByText(/services such as car washes do not need stock/i)).toHaveCount(0);
+  await page.locator('a[href="/inventory/services"]').click();
   await page.getByRole("button", { name: "Add service" }).click();
   await page.getByLabel("Service name").fill("Car wash");
   await page.getByLabel("Selling price (TZS)").fill("10000");
@@ -57,5 +61,31 @@ test("owner creates a service from inventory on a phone", async ({ page }) => {
   await expect.poll(() => created).not.toBeNull();
   expect(created).toMatchObject({ name: "Car wash", defaultSellingPrice: 10000, defaultEstimatedUnitCost: 0 });
   await expect(page.getByText("Car wash", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+for (const scenario of [
+  { language: "en", help: "Services help", title: "Services guide", section: "Costs and profit", width: 390 },
+  { language: "en", help: "Services help", title: "Services guide", section: "Costs and profit", width: 1280 },
+  { language: "sw", help: "Msaada wa huduma", title: "Mwongozo wa huduma", section: "Gharama na faida", width: 390 },
+  { language: "sw", help: "Msaada wa huduma", title: "Mwongozo wa huduma", section: "Gharama na faida", width: 1280 },
+]) test(`services help opens its ${scenario.language} guide at ${scenario.width}px`, async ({ page }) => {
+  await page.addInitScript((language) => localStorage.setItem("dukapilot_language", language), scenario.language);
+  await page.setViewportSize({ width: scenario.width, height: 844 });
+  await page.route(/.*\/_?api\/.*/, async (route) => {
+    const path = new URL(route.request().url()).pathname.replace(/^.*\/_?api/, "");
+    if (path === "/auth/me") return route.fulfill({ json: { user: { id: "owner-1", name: "Amina", role: "MERCHANT", language: scenario.language, shop: { id: "shop-1", name: "Amina" }, features: {} } } });
+    if (path === "/services") return route.fulfill({ json: { services: [], total: 0 } });
+    if (path === "/subscription/status") return route.fulfill({ json: { status: "active", isActive: true } });
+    if (path === "/notifications") return route.fulfill({ json: { unreadCount: 0, notifications: [] } });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/inventory/services");
+  await expect(page.getByText(/sell services such as car washes|uza huduma kama kuosha gari/i)).toHaveCount(0);
+  await page.getByRole("link", { name: scenario.help }).click();
+  await expect(page).toHaveURL(/\/help#services-guide$/);
+  await expect(page.locator("#services-guide")).toHaveAttribute("open", "");
+  await expect(page.getByText(scenario.title, { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: scenario.section })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

@@ -29,6 +29,8 @@ When creating a staff login, choose **Initial access > Stock view only** for som
 
 Staff with **Sell** see the listed retail and wholesale prices needed to sell, but not buying cost unless they also have **Reports**. The owner's **Settings > Sale prices > Allow price changes at checkout** applies across the business and is off by default. When enabled, a seller can change the unit price for that sale only using comma-formatted whole TZS; it does not change the product or catalog price. Only the owner can change this setting.
 
+For saved services, owners and staff with **Manage Stock** can add or edit the name and selling price under **Inventory > Services**; staff with **Sell** can add services to a sale. The Services API only exposes estimated costs to users with **Reports**. A stock-only viewer needs an additional sales, price-view, or stock-management permission to access the services list. See [Services in POS](./POS_SERVICES.md).
+
 To remove a staff login, deactivate the member first, then choose **Delete
 login** and confirm. This removes the login credentials and frees the phone
 number for reuse; it does not erase sales, shift, or audit history. See

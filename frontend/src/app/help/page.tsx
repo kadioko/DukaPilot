@@ -17,8 +17,25 @@ export default function HelpPage() {
     getOptionalCurrentSession<{ user: { shop?: { category?: string } } }>()
       .then((result) => setFarmCategory(String(result?.user.shop?.category || "").toLowerCase()));
   }, []);
+  useEffect(() => {
+    const openServicesGuide = () => {
+      if (window.location.hash !== "#services-guide") return;
+      const guide = document.getElementById("services-guide") as HTMLDetailsElement | null;
+      if (guide) { guide.open = true; guide.scrollIntoView({ block: "start" }); }
+    };
+    openServicesGuide();
+    window.addEventListener("hashchange", openServicesGuide);
+    return () => window.removeEventListener("hashchange", openServicesGuide);
+  }, []);
+  const serviceHelp = [
+    [lang === "sw" ? "Ongeza na uuze huduma" : "Add and sell a service", lang === "sw" ? "Fungua Inventory > Huduma, chagua Ongeza huduma, andika jina na bei ya kuuza kwa TZS, kisha Hifadhi. Kwenye Mauzo, tafuta huduma na uiongeze kwenye kikapu. Unaweza kubadili idadi na kuchanganya huduma na bidhaa kwenye mauzo yaleyale." : "Open Inventory > Services, choose Add service, enter a name and selling price in whole TZS, and save. In Sales, search for the service and add it to the cart. You can change the quantity and sell it alongside products."],
+    [lang === "sw" ? "Stock na marejesho" : "Stock and returns", lang === "sw" ? "Huduma si bidhaa ya stock: kuiuza, kuifuta kama mauzo au kurekodi rejesho hakubadili stock. Mmiliki au staff mwenye Reports anaweza kurekodi rejesho kwenye Mauzo > Historia. Malipo ya taslimu yanayorejeshwa yanahitaji shift iliyo wazi. Mfumo hauhamishi pesa kiotomatiki." : "A service is not a stock item: selling it, voiding the sale, or recording a return does not move stock. An owner or staff member with Reports access can record a return in Sales > History. A cash refund requires an open shift. DukaPilot does not transfer the refund automatically."],
+    [lang === "sw" ? "Gharama na faida" : "Costs and profit", lang === "sw" ? "Weka makadirio ya gharama kwa huduma ikiwa unayajua. Gharama iliyo tupu au sifuri huchukuliwa kuwa haijulikani, na ripoti huonyesha kuwa taarifa za gharama hazijakamilika. Usihesabu sabuni au vifaa mara mbili: ukiviweka kwenye gharama ya huduma na pia kama matumizi, faida ya baada ya matumizi inaweza kupungua mara mbili. Makadirio mapya hayabadili mauzo ya zamani." : "Enter an estimated cost per service when known. A blank or zero cost is treated as unknown, and reports flag incomplete cost coverage. Avoid counting soap or other supplies twice: including the same cost in the service estimate and again as an operating expense can reduce net profit twice. A later cost edit does not change past sales."],
+    [lang === "sw" ? "Ruhusa na matawi" : "Permissions and branches", lang === "sw" ? "Mmiliki na staff mwenye ruhusa ya Kusimamia stock wanaweza kuongeza au kuhariri huduma. Staff mwenye ruhusa ya kuuza anaweza kuiongeza kwenye mauzo. Kuona gharama kwenye ukurasa huu, staff anahitaji Reports pamoja na ruhusa ya kufungua huduma; kuihariri anahitaji pia Kusimamia stock. Huduma zinahusu tawi lililochaguliwa." : "Owners and staff with Manage Stock permission can add or edit services. Staff with Sell permission can add them to sales. Staff need Reports as well as access to the services list to see costs; editing costs also requires Manage Stock. Services belong to the selected branch."],
+    [lang === "sw" ? "Bei, nukuu na mipaka ya sasa" : "Prices, quotations and current limits", lang === "sw" ? "Huduma hutumia bei ileile ya kawaida kwa rejareja na jumla. Mmiliki anaweza kuruhusu kubadilisha bei kwenye kikapu kupitia Settings. Bei au jina jipya halibadili mauzo ya zamani; huduma pia hutumika kwenye quotation. Huduma hazipo kwenye CSV ya bidhaa, katalogi ya umma, barcode au ukurasa wa utendaji wa bidhaa binafsi. Analytics huzionyesha kwa jina na kubadili jina kunaweza kutenganisha nafasi za zamani." : "Services use the same listed price in retail and wholesale. The owner can enable per-sale cart price changes in Settings. A new price or name does not rewrite past sales; the same saved services are available in quotations. Services are not in product CSV, the public catalog, barcode lookup, or the individual product-performance page. Analytics groups them by recorded name, so renaming can split historical rankings."],
+    [lang === "sw" ? "Ikiwa jibu la kuhifadhi limepotea" : "If the save response is lost", lang === "sw" ? "Acha fomu wazi na ujaribu tena bila kubadili maelezo ili kuthibitisha uhifadhi uleule. Ukifunga au kufungua upya ukurasa, kwanza tafuta huduma kabla ya kuongeza nyingine ili kuepuka kurudia." : "Keep the form open and retry without changing the details to confirm the same save. After closing or reloading the page, search for the service before adding it again to avoid a duplicate."],
+  ];
   const faqs = [
-    [lang === "sw" ? "Ninauzaje huduma bila stock?" : "How do I sell a service without stock?", lang === "sw" ? "Fungua Inventory > Huduma, ongeza jina na bei, kisha chagua huduma kwenye Mauzo. Huduma haihitaji stock na rejesho lake halibadilishi stock. Gharama ikiwa haijulikani, ripoti huonyesha taarifa ya gharama haijakamilika. Huduma pia hutumika kwenye quotation; CSV ya bidhaa na katalogi hazijumuishi huduma hizi." : "Open Inventory > Services, add a name and price, then choose the service in Sales. No stock is needed or moved when it is sold or refunded. If its cost is unknown, reports flag incomplete cost coverage. The same services are used in quotations; the product CSV and public catalogue do not include them."],
     [lang === "sw" ? "Ninapakua vipi orodha ya inventory?" : "How do I export my inventory?", lang === "sw" ? "Fungua Inventory, chagua Pakua CSV na uweke alama kwenye taarifa unazohitaji kama jina, SKU, bei, stock, unit au supplier. Taarifa za gharama zinategemea ruhusa zako; staff bila Reports hawapati buying price. CSV huonyesha bidhaa za tawi lililochaguliwa na si historia ya stock." : "Open Inventory, choose Download CSV, then select the columns you need, such as name, SKU, price, stock, unit, or supplier. Cost fields depend on your permissions; staff without Reports access do not receive buying prices. The CSV reflects the selected branch's products, not stock history."],
     [lang === "sw" ? "Ninachapishaje lebo za bidhaa?" : "How do I print product labels?", lang === "sw" ? "Fungua Barcode na Labels, tafuta na chagua bidhaa, kisha chagua taarifa za lebo, ukubwa na idadi ya nakala. Hakiki au pakua PDF au faili ya protocol. Print ya moja kwa moja inahitaji print bridge ya ndani na printer inayooana; seva ya DukaPilot haiwezi kufikia printer ya USB, Bluetooth au LAN moja kwa moja." : "Open Barcodes and Labels, search and select products, then choose label fields, size, and copies. Preview or download a PDF or printer-protocol file. Direct printing needs the local print bridge and a compatible printer; DukaPilot's cloud server cannot directly access a shop's USB, Bluetooth, or LAN printer."],
     [lang === "sw" ? "Ninapataje na kufuatilia referral?" : "How do I share and track a referral?", lang === "sw" ? "Fungua Referrals ili kuona link yako na hali ya waliotumia link hiyo. Shiriki link yako mwenyewe; usiweke password au taarifa za malipo za mtu mwingine. Zawadi huonekana baada ya hatua zinazotakiwa kuthibitishwa. Ikiwa admin amekupa zawadi, kagua taarifa na hali yake kwenye Referrals kabla ya kuitumia." : "Open Referrals to find your link and see the status of referred businesses. Share your own link; do not enter another person's password or payment details. Rewards appear after the required steps are verified. If an admin grants you a reward, check its details and status in Referrals before using it."],
@@ -77,6 +94,7 @@ export default function HelpPage() {
     ] },
     { title: lang === "sw" ? "Bidhaa na wasambazaji" : "Stock and suppliers", links: [
       { label: lang === "sw" ? "Inventory" : "Inventory", href: "/inventory" },
+      { label: lang === "sw" ? "Huduma" : "Services", href: "/inventory/services" },
       { label: lang === "sw" ? "Pokea stock" : "Receive stock", href: "/receiving" },
       { label: lang === "sw" ? "Historia ya stock" : "Stock history", href: "/stock-history" },
       { label: lang === "sw" ? "Orders za supplier" : "Supplier orders", href: "/orders" },
@@ -181,6 +199,16 @@ export default function HelpPage() {
           </div>
           <WhatsAppCTA intent="help" label={lang === "sw" ? "Uliza WhatsApp" : "Ask on WhatsApp"} />
         </section>
+
+        <details id="services-guide" className="group scroll-mt-24 border-b border-gray-200 pb-4">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-base font-bold text-gray-950 [&::-webkit-details-marker]:hidden">
+            <span>{lang === "sw" ? "Mwongozo wa huduma" : "Services guide"}</span><ChevronDown className="h-4 w-4 shrink-0 text-gray-500 transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            {serviceHelp.map(([title, answer]) => <div key={title}><h3 className="text-sm font-semibold text-gray-900">{title}</h3><p className="mt-1 text-sm leading-6 text-gray-600">{answer}</p></div>)}
+          </div>
+          <Link href="/inventory/services" className="mt-4 inline-flex min-h-10 items-center text-sm font-semibold text-brand-700 underline underline-offset-2">{lang === "sw" ? "Fungua huduma" : "Open services"}</Link>
+        </details>
 
         <section aria-labelledby="help-faq-title">
           <h2 id="help-faq-title" className="mb-3 text-lg font-bold text-gray-950">{lang === "sw" ? "Maswali yanayoulizwa mara kwa mara" : "Frequently asked questions"}</h2>

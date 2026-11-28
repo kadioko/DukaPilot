@@ -8,6 +8,8 @@ Only completed sale items linked to a current product contribute to product metr
 
 The product detail endpoint and list endpoint require the existing Reports permission and resolve the current shop from the authenticated session. Other shops' products and customer information are not returned.
 
+Saved services sold in POS are not linked to an inventory product and therefore do not appear in this individual product-performance screen. General Analytics includes them as named sale lines and flags unknown costs; renaming a service can split historical rankings. See [Services in POS](./POS_SERVICES.md).
+
 ## Recording a return
 
 An owner or staff member with Reports permission opens **Sales > History > Record return** on a completed sale. For each line, enter the quantity returned and split it into sellable/restock and damaged/write-off quantities. The split must equal the returned quantity. Add a reason. Service lines can be financially returned but do not change inventory.
