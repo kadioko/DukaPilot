@@ -6,17 +6,20 @@ function compactPhone(value) {
 // variants keep older accounts accessible while their details are gradually updated.
 function normalizePhone(value) {
   const raw = compactPhone(value);
-  const digits = raw.replace(/\D/g, "");
-  if (/^0[67]\d{8}$/.test(digits)) return `+255${digits.slice(1)}`;
-  if (/^255[67]\d{8}$/.test(digits)) return `+${digits}`;
+  if (/^0[67]\d{8}$/.test(raw)) return `+255${raw.slice(1)}`;
+  if (/^\+?255[67]\d{8}$/.test(raw)) return `+${raw.replace(/^\+/, "")}`;
   return raw;
 }
 
 function phoneLookupValues(value) {
   const raw = compactPhone(value);
   const normalized = normalizePhone(raw);
-  const digits = raw.replace(/\D/g, "");
-  return [...new Set([normalized, raw, digits ? `+${digits}` : "", digits].filter(Boolean))];
+  if (!/^\+?\d+$/.test(raw)) return [raw].filter(Boolean);
+  const digits = raw.replace(/^\+/, "");
+  const tanzanianLocal = /^\+255[67]\d{8}$/.test(normalized) ? `0${normalized.slice(4)}` : "";
+  const normalizedDigits = normalized.replace(/^\+/, "");
+  if (tanzanianLocal) return [normalized, normalizedDigits, tanzanianLocal];
+  return [...new Set([normalized, normalizedDigits, tanzanianLocal, raw, `+${digits}`, digits].filter(Boolean))];
 }
 
 function isValidPhone(value) {

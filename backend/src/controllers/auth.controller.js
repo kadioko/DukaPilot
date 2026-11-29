@@ -57,6 +57,17 @@ function findByPhone(model, rawPhone) {
   return model.findUnique({ where: { phone } });
 }
 
+async function findPhoneCandidates(model, rawPhone, include, extraWhere = {}) {
+  const where = { phone: { in: phoneLookupValues(rawPhone) }, ...extraWhere };
+  if (typeof model.findMany === "function") {
+    return model.findMany({ where, ...(include ? { include } : {}), take: 2 });
+  }
+  const match = typeof model.findFirst === "function"
+    ? await model.findFirst({ where, ...(include ? { include } : {}) })
+    : await findByPhone(model, rawPhone);
+  return match ? [match] : [];
+}
+
 // Registration creates a user plus a tenant-owned record. Keep those writes
 // together so a failed nested shop/referral write cannot leave an orphaned user.
 function withTransaction(work) {
@@ -197,6 +208,7 @@ const register = asyncHandler(async (req, res) => {
   const shopDistrict = normalizeText(req.body.shopDistrict);
   const attribution = normalizeAttribution(req.body.acquisition);
   const referralCode = normalizeReferralCode(req.body.referralCode);
+  const language = normalizeText(req.body.language).toLowerCase() || "sw";
 
   if (!phone || !pin || !name) {
     return res.status(400).json({ error: "Phone, PIN, and name are required" });
@@ -213,6 +225,7 @@ const register = asyncHandler(async (req, res) => {
   if (!VALID_ROLES.has(role)) {
     return res.status(400).json({ error: "Invalid role selected" });
   }
+  if (!VALID_LANGUAGES.has(language)) return res.status(400).json({ error: "Language must be 'en' or 'sw'" });
 
   if (role === "MERCHANT" && shopCategory && !VALID_SHOP_CATEGORIES.has(shopCategory)) {
     return res.status(400).json({ error: "Choose a valid business category" });
@@ -246,6 +259,7 @@ const register = asyncHandler(async (req, res) => {
         pin: hashedPin,
         name,
         role,
+        language,
       },
     });
 
@@ -309,6 +323,7 @@ const login = asyncHandler(async (req, res) => {
   const { recordLoginFailure } = require("../services/loginFailure.service");
   const phone = normalizePhone(req.body.phone);
   const pin = String(req.body.pin || "").trim();
+  const language = normalizeText(req.body.language).toLowerCase();
 
   if (!phone || !pin) {
     return res.status(400).json({ error: "Phone and PIN required" });
@@ -321,9 +336,16 @@ const login = asyncHandler(async (req, res) => {
   if (!validatePin(pin)) {
     return res.status(400).json({ error: "PIN must be 4 to 8 digits" });
   }
+  if (language && !VALID_LANGUAGES.has(language)) return res.status(400).json({ error: "Language must be 'en' or 'sw'" });
 
-  const phoneValues = phoneLookupValues(req.body.phone);
-  const user = await findByPhone(prisma.user, req.body.phone);
+  const [users, staffMatches] = await Promise.all([
+    findPhoneCandidates(prisma.user, req.body.phone),
+    findPhoneCandidates(prisma.staffMember, req.body.phone, { shop: { include: { user: true, parentShop: { include: { user: true } } } } }, { isActive: true, pin: { not: null } }),
+  ]);
+  if (users.length + staffMatches.length > 1) {
+    return res.status(409).json({ error: "This phone number needs account review. Contact DukaPilot support.", code: "PHONE_ACCOUNT_CONFLICT" });
+  }
+  const user = users[0] || null;
   let staff = null;
   let accountUser = user;
 
@@ -334,11 +356,13 @@ const login = asyncHandler(async (req, res) => {
       return res.status(401).json({ error: "Invalid phone or PIN" });
     }
   } else {
-    staff = await prisma.staffMember.findFirst({
-      where: { phone: { in: phoneValues } },
-      include: { shop: { include: { user: true, parentShop: { include: { user: true } } } } },
-    });
+    staff = staffMatches[0] || null;
     if (!staff) {
+      const unavailableStaff = await findByPhone(prisma.staffMember, req.body.phone);
+      if (unavailableStaff) {
+        recordLoginFailure("STAFF_UNAVAILABLE");
+        return res.status(401).json({ error: "Invalid phone or PIN" });
+      }
       recordLoginFailure("ACCOUNT_NOT_FOUND");
       return res.status(404).json({ error: "No account found for this phone number", code: "ACCOUNT_NOT_FOUND" });
     }
@@ -361,6 +385,10 @@ const login = asyncHandler(async (req, res) => {
     if (!accountUser) return res.status(401).json({ error: "Staff account owner not found" });
   }
 
+  if (language) {
+    if (staff) await prisma.staffMember.update({ where: { id: staff.id }, data: { language } });
+    else await prisma.user.update({ where: { id: user.id }, data: { language } });
+  }
   const accessToken = issueAccessToken(accountUser, staff);
   const refreshToken = issueRefreshToken(accountUser, staff);
   const profile = staff ? await getStaffProfile(staff.id) : await getProfile(accountUser.id);
@@ -461,12 +489,12 @@ const requestOtp = asyncHandler(async (req, res) => {
     return res.status(503).json({ error: `${channel === "WHATSAPP" ? "WhatsApp" : "SMS"} PIN recovery is temporarily unavailable. Contact DukaPilot support on WhatsApp.` });
   }
 
-  const [user, staff] = await Promise.all([
-    findByPhone(prisma.user, req.body.phone),
-    findByPhone(prisma.staffMember, req.body.phone),
+  const [users, staffMembers] = await Promise.all([
+    findPhoneCandidates(prisma.user, req.body.phone),
+    findPhoneCandidates(prisma.staffMember, req.body.phone, undefined, { isActive: true, pin: { not: null } }),
   ]);
   // Don't reveal whether phone exists — always return success
-  if (user || staff?.isActive) {
+  if (users.length + staffMembers.length === 1 && (users[0] || staffMembers[0]?.isActive)) {
     try {
       await issueOtp(phone, channel);
     } catch (err) {
@@ -510,8 +538,13 @@ const verifyOtpAndResetPin = asyncHandler(async (req, res) => {
   }
 
   const hashedPin = await bcrypt.hash(newPin, 10);
-  const user = await findByPhone(prisma.user, req.body.phone);
-  const staff = user ? null : await findByPhone(prisma.staffMember, req.body.phone);
+  const [users, staffMembers] = await Promise.all([
+    findPhoneCandidates(prisma.user, req.body.phone),
+    findPhoneCandidates(prisma.staffMember, req.body.phone, undefined, { isActive: true, pin: { not: null } }),
+  ]);
+  if (users.length + staffMembers.length > 1) return res.status(409).json({ error: "This phone number needs account review. Contact DukaPilot support.", code: "PHONE_ACCOUNT_CONFLICT" });
+  const user = users[0] || null;
+  const staff = staffMembers[0] || null;
   if (user) {
     await prisma.user.update({ where: { id: user.id }, data: { pin: hashedPin, sessionVersion: { increment: 1 } } });
   } else if (staff?.isActive) {

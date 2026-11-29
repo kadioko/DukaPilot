@@ -108,3 +108,27 @@ test("an active staff member can reset their own PIN with a verified SMS code", 
     delete require.cache[authPath];
   }
 });
+
+test("a verified PIN reset does not modify any account when phone formats collide", async () => {
+  let updates = 0;
+  const originalPrisma = require.cache[prismaPath];
+  const originalOtp = require.cache[otpPath];
+  try {
+    require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: {
+      user: { findMany: async () => [{ id: "owner-1" }], update: async () => { updates++; } },
+      staffMember: { findMany: async () => [{ id: "staff-1", isActive: true }], update: async () => { updates++; } },
+    } };
+    require.cache[otpPath] = { id: otpPath, filename: otpPath, loaded: true, exports: { verifyOtp: async () => true, issueOtp: async () => ({ sent: true }) } };
+    delete require.cache[authPath];
+    const controller = require(authPath);
+    const res = { statusCode: 200, payload: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.payload = payload; return this; } };
+    await controller.verifyOtpAndResetPin({ body: { phone: "+255654321098", code: "123456", newPin: "5678" } }, res);
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.payload.code, "PHONE_ACCOUNT_CONFLICT");
+    assert.equal(updates, 0);
+  } finally {
+    if (originalPrisma) require.cache[prismaPath] = originalPrisma; else delete require.cache[prismaPath];
+    if (originalOtp) require.cache[otpPath] = originalOtp; else delete require.cache[otpPath];
+    delete require.cache[authPath];
+  }
+});
