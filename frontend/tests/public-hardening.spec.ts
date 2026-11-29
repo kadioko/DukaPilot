@@ -8,7 +8,7 @@ test("signed-out visitors remain on the public Help page", async ({ page }) => {
   await expect(page).toHaveURL(/\/help/);
   await expect(page.getByRole("heading", { level: 1, name: "Find quick answers" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Frequently asked questions" })).toBeVisible();
-  const firstFaq = page.locator("details").first();
+  const firstFaq = page.locator('section[aria-labelledby="help-faq-title"] details').first();
   await expect(firstFaq).toBeVisible();
   await expect(firstFaq).not.toHaveAttribute("open", "");
   await firstFaq.locator("summary").click();
