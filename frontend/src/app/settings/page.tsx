@@ -80,6 +80,8 @@ export default function SettingsPage() {
   const lang = useLang();
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  const [languageSaving, setLanguageSaving] = useState(false);
+  const [languageError, setLanguageError] = useState(false);
 
   // Shop form
   const [shopName, setShopName] = useState("");
@@ -312,11 +314,21 @@ export default function SettingsPage() {
   }
 
   async function changeLanguage(newLang: "sw" | "en") {
+    if (languageSaving) return;
+    const previousLanguage = lang;
+    setLanguageSaving(true);
+    setLanguageError(false);
     setAppLanguage(newLang);
     try {
       await api.patch("/settings/language", { language: newLang });
+      invalidateCurrentSession();
+      window.dispatchEvent(new CustomEvent("dukapilot:language-preference", { detail: newLang }));
     } catch {
-      // language saved locally already
+      setAppLanguage(previousLanguage);
+      invalidateCurrentSession();
+      setLanguageError(true);
+    } finally {
+      setLanguageSaving(false);
     }
   }
 
@@ -621,6 +633,8 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => changeLanguage("sw")}
+              disabled={languageSaving}
+              aria-pressed={lang === "sw"}
               className={`py-2.5 rounded-lg text-sm font-medium border transition-colors ${
                 lang === "sw" ? "bg-brand-600 text-white border-brand-600" : "bg-white text-gray-600 border-gray-300 hover:border-brand-400"
               }`}
@@ -630,6 +644,8 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => changeLanguage("en")}
+              disabled={languageSaving}
+              aria-pressed={lang === "en"}
               className={`py-2.5 rounded-lg text-sm font-medium border transition-colors ${
                 lang === "en" ? "bg-brand-600 text-white border-brand-600" : "bg-white text-gray-600 border-gray-300 hover:border-brand-400"
               }`}
@@ -637,6 +653,7 @@ export default function SettingsPage() {
               English
             </button>
           </div>
+          {languageError && <p role="alert" className="text-sm text-red-700">{lang === "sw" ? "Hatukuweza kuthibitisha lugha. Fungua upya au jaribu tena." : "Could not confirm the language change. Refresh or try again."}</p>}
         </SectionCard>
 
         {/* Change PIN */}

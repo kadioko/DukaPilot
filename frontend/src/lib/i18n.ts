@@ -10,6 +10,8 @@ export type Lang = "sw" | "en";
 
 const STORAGE_KEY = "dukapilot_language";
 const LEGACY_STORAGE_KEY = "dukaos_language";
+const PUBLIC_LANGUAGE_CHOICE_KEY = "dukapilot_public_language_choice";
+let publicLanguageChoice: Lang | null = null;
 const listeners = new Set<() => void>();
 
 const translations: Record<string, Record<Lang, string>> = {
@@ -230,7 +232,7 @@ const translations: Record<string, Record<Lang, string>> = {
   "auth.haveAccount": { sw: "Nina akaunti -> Ingia", en: "Already have an account? -> Sign in" },
   "auth.loading": { sw: "Inaendelea...", en: "Please wait..." },
   "auth.error": { sw: "Hitilafu. Jaribu tena.", en: "Something went wrong. Please try again." },
-  "auth.error.invalidPhone": { sw: "Weka nambari sahihi ya simu, pamoja na msimbo wa nchi ikiwa unahitajika.", en: "Enter a valid phone number including country code if needed." },
+  "auth.error.invalidPhone": { sw: "Weka nambari sahihi ya simu, kwa mfano 07... au +255...", en: "Enter a valid phone number, for example 07... or +255...." },
   "auth.error.invalidPin": { sw: "PIN lazima iwe nambari 4 hadi 8.", en: "PIN must be 4 to 8 digits." },
   "auth.error.nameRequired": { sw: "Jina lako linahitajika ili kufungua akaunti.", en: "Your name is required to create an account." },
   "auth.error.invalidCredentials": { sw: "Nambari ya simu au PIN si sahihi. Jaribu tena.", en: "Invalid phone number or PIN. Please try again." },
@@ -337,10 +339,29 @@ let currentLang: Lang = DEFAULT_LANG;
 export function setLanguage(lang: Lang) {
   currentLang = lang;
   if (typeof window !== "undefined") {
-    window.localStorage.setItem(STORAGE_KEY, lang);
-    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, lang);
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch { /* The language still works for this page when storage is unavailable. */ }
   }
   listeners.forEach((listener) => listener());
+}
+
+export function markPublicLanguageChoice(lang: Lang) {
+  publicLanguageChoice = lang;
+  try { window.sessionStorage.setItem(PUBLIC_LANGUAGE_CHOICE_KEY, lang); } catch { /* Storage is optional. */ }
+}
+
+export function getPublicLanguageChoice(): Lang | null {
+  try {
+    const value = window.sessionStorage.getItem(PUBLIC_LANGUAGE_CHOICE_KEY);
+    return value === "sw" || value === "en" ? value : publicLanguageChoice;
+  } catch { return publicLanguageChoice; }
+}
+
+export function clearPublicLanguageChoice() {
+  publicLanguageChoice = null;
+  try { window.sessionStorage.removeItem(PUBLIC_LANGUAGE_CHOICE_KEY); } catch { /* Storage is optional. */ }
 }
 
 export function getLanguage(): Lang {
@@ -350,17 +371,18 @@ export function getLanguage(): Lang {
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (typeof window !== "undefined") {
-    const stored = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (stored === "sw" || stored === "en") {
-      window.localStorage.setItem(STORAGE_KEY, stored);
-      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-      if (stored !== currentLang) {
-        currentLang = stored;
-        // Restore the browser preference after hydration. Reading storage in
-        // getSnapshot would make server and client HTML disagree.
-        queueMicrotask(listener);
+    try {
+      const stored = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (stored === "sw" || stored === "en") {
+        window.localStorage.setItem(STORAGE_KEY, stored);
+        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+        if (stored !== currentLang) {
+          currentLang = stored;
+          // Restore the browser preference after hydration.
+          queueMicrotask(listener);
+        }
       }
-    }
+    } catch { /* Continue with the in-memory preference. */ }
   }
   return () => listeners.delete(listener);
 }

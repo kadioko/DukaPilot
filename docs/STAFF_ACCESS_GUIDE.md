@@ -1,6 +1,8 @@
 # DukaPilot Staff Access Guide
 
-When an owner adds a staff member, they enter the staff member's phone number. Tanzania formats `07...`, `255...`, and `+255...` all work. If no PIN is entered, the first PIN is `1234`. The staff member should sign in and change it immediately in **Settings > Change PIN**.
+When an owner adds a staff member, they enter the staff member's phone number. Tanzanian mobile formats `06...`, `07...`, `255...`, and `+255...` all work at sign-in and PIN recovery; common spaces, parentheses, and hyphens are accepted. Older accounts stored in local or international format are looked up using equivalent forms. If conflicting legacy accounts use the same number, contact support for an account review rather than guessing which account to use. If no PIN is entered, the first PIN is `1234`. The staff member should sign in and change it immediately in **Settings > Change PIN**. Never share a PIN or verification code.
+
+The language selected explicitly on the public sign-in screen is saved to that account after successful authentication. Otherwise, the account's saved language is used. New registrations save the selected language. Signed-in users can update it in the menu or Settings; if saving fails, retry when connected. Staff language choices affect their own login, not the owner's.
 
 ## Plan limit
 

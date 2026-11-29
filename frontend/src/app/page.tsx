@@ -3,7 +3,7 @@ import Image from "next/image";
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ApiError, api, getCurrentSession, getFriendlyErrorMessage, hasSessionHint, markSessionActive } from "@/lib/api";
+import { ApiError, api, getCurrentSession, getFriendlyErrorMessage, hasSessionHint, invalidateCurrentSession, markSessionActive } from "@/lib/api";
 import {
   ArrowRight,
   BadgeDollarSign,
@@ -26,19 +26,12 @@ import LogoMark from "@/components/brand/LogoMark";
 import WhatsAppCTA from "@/components/marketing/WhatsAppCTA";
 import PublicHeader from "@/components/marketing/PublicHeader";
 import { TextReveal } from "@/components/ui/cascade-text";
-import { t, useLang, setLanguage as setAppLanguage } from "@/lib/i18n";
+import { clearPublicLanguageChoice, getPublicLanguageChoice, t, useLang, setLanguage as setAppLanguage } from "@/lib/i18n";
 import clsx from "clsx";
 import { captureReferralCode, clearReferralCode, getAttribution, getReferralCode, trackMarketingEvent } from "@/lib/marketing";
 import ProductProofSection from "@/components/marketing/ProductProofSection";
 import PublicFAQSection from "@/components/marketing/PublicFAQSection";
-
-function normalizePhone(value: string): string {
-  return value.replace(/[\s()-]/g, "").trim();
-}
-
-function isValidPhone(value: string): boolean {
-  return /^\+?[1-9]\d{8,14}$/.test(normalizePhone(value));
-}
+import { isValidPhone, normalizePhone } from "@/lib/phone";
 
 function isValidPin(value: string): boolean {
   return /^\d{4,8}$/.test(value.trim());
@@ -269,10 +262,12 @@ export function LoginPageContent({ initialView = "login" }: { initialView?: View
 
     try {
       const endpoint = view === "register" ? "/auth/register" : "/auth/login";
+      const publicLanguageChoice = getPublicLanguageChoice();
       const body =
         view === "register"
           ? {
               phone: normalizedPhone,
+              language: lang,
               pin: normalizedPin,
               name: normalizedName,
               role,
@@ -283,11 +278,12 @@ export function LoginPageContent({ initialView = "login" }: { initialView?: View
               acquisition: getAttribution(),
               referralCode: referralCode || getReferralCode(),
             }
-          : { phone: normalizedPhone, pin: normalizedPin };
+          : { phone: normalizedPhone, pin: normalizedPin, ...(publicLanguageChoice ? { language: publicLanguageChoice } : {}) };
 
       const data = await api.post<{
         user: {
           role: string;
+          language?: "sw" | "en";
           staff?: {
             permissions?: {
               canSell?: boolean;
@@ -298,6 +294,9 @@ export function LoginPageContent({ initialView = "login" }: { initialView?: View
           };
         };
       }>(endpoint, body, lang);
+      clearPublicLanguageChoice();
+      invalidateCurrentSession();
+      if (data.user.language === "sw" || data.user.language === "en") setAppLanguage(data.user.language);
       markSessionActive();
       if (view === "register") clearReferralCode();
       if (view === "register" && data.user.role === "MERCHANT") trackMarketingEvent("trial_started");
@@ -504,7 +503,7 @@ export function LoginPageContent({ initialView = "login" }: { initialView?: View
                         type="tel"
                         value={forgotPhone}
                         onChange={(e) => setForgotPhone(e.target.value)}
-                        placeholder="+255 7XX XXX XXX"
+                        placeholder="07XX XXX XXX / +255 7XX XXX XXX"
                         className="w-full border border-gray-300 rounded-lg pl-10 pr-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
                         required
                       />
@@ -756,7 +755,7 @@ export function LoginPageContent({ initialView = "login" }: { initialView?: View
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+255 7XX XXX XXX"
+                      placeholder="07XX XXX XXX / +255 7XX XXX XXX"
                       autoComplete="tel"
                       className="w-full border border-gray-300 rounded-lg pl-10 pr-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
                       required

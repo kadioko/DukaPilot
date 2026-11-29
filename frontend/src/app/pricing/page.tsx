@@ -187,6 +187,11 @@ export default function PricingPage() {
   function updateLanguage(nextLang: Lang) {
     setSelectedLang(nextLang);
     setAppLanguage(nextLang);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("lang")) {
+      url.searchParams.set("lang", nextLang);
+      window.history.replaceState(window.history.state, "", url);
+    }
   }
 
   return (

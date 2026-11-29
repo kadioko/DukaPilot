@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { Menu, X } from "lucide-react";
 import LogoMark from "@/components/brand/LogoMark";
-import { setLanguage, useLang, type Lang } from "@/lib/i18n";
+import { markPublicLanguageChoice, setLanguage, useLang, type Lang } from "@/lib/i18n";
 import { trackMarketingEvent } from "@/lib/marketing";
 import clsx from "clsx";
 
@@ -31,7 +31,10 @@ export default function PublicHeader({ lang: langProp, onLanguageChange, onStart
   const appLang = useLang();
   const lang = langProp || appLang;
   const [mobileOpen, setMobileOpen] = useState(false);
-  const changeLanguage = onLanguageChange || setLanguage;
+  const changeLanguage = (nextLanguage: Lang) => {
+    markPublicLanguageChoice(nextLanguage);
+    (onLanguageChange || setLanguage)(nextLanguage);
+  };
   const handleStart = () => {
     setMobileOpen(false);
     trackMarketingEvent("store_click");
@@ -64,13 +67,13 @@ export default function PublicHeader({ lang: langProp, onLanguageChange, onStart
             {navItems.map((item) => <Link prefetch={false} key={item.href} href={item.href} className="rounded-lg px-2.5 py-2 hover:bg-white/15">{item[lang]}</Link>)}
           </nav>
           <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/10 p-1">
-            {(["sw", "en"] as const).map((language) => <button key={language} type="button" onClick={() => changeLanguage(language)} className={clsx("min-h-0 rounded-md px-3 py-2 text-xs font-bold", lang === language ? "bg-white text-brand-800" : "text-brand-50 hover:bg-white/10")}>{language.toUpperCase()}</button>)}
+            {(["sw", "en"] as const).map((language) => <button key={language} type="button" onClick={() => changeLanguage(language)} aria-pressed={lang === language} aria-label={language === "sw" ? "Kiswahili" : "English"} className={clsx("min-h-0 rounded-md px-3 py-2 text-xs font-bold", lang === language ? "bg-white text-brand-800" : "text-brand-50 hover:bg-white/10")}>{language.toUpperCase()}</button>)}
           </div>
           <Link prefetch={false} href={signInHref} onClick={handleSignIn} className="rounded-lg px-3 py-2 text-sm font-semibold text-white hover:bg-white/10">{lang === "sw" ? "Ingia" : "Sign in"}</Link>
           {startControl}
         </div>
         <div className="flex items-center gap-2 lg:hidden">
-          <button type="button" onClick={() => changeLanguage(lang === "sw" ? "en" : "sw")} className="flex h-10 min-w-10 items-center justify-center rounded-lg bg-white/10 px-2 text-xs font-bold">{lang === "sw" ? "EN" : "SW"}</button>
+          <button type="button" onClick={() => changeLanguage(lang === "sw" ? "en" : "sw")} aria-label={lang === "sw" ? "Switch to English" : "Badilisha lugha kuwa Kiswahili"} title={lang === "sw" ? "Switch to English" : "Badilisha lugha kuwa Kiswahili"} className="flex h-10 min-w-10 items-center justify-center rounded-lg bg-white/10 px-2 text-xs font-bold">{lang === "sw" ? "EN" : "SW"}</button>
           <button type="button" onClick={() => setMobileOpen((open) => !open)} aria-expanded={mobileOpen} aria-label={mobileOpen ? "Close menu" : "Open menu"} className="flex h-10 w-10 items-center justify-center rounded-lg bg-white text-brand-800">{mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}</button>
         </div>
       </div>

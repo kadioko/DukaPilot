@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { api, clearToken, formatTZS, getCurrentSession } from "@/lib/api";
+import { api, clearToken, formatTZS, getCurrentSession, invalidateCurrentSession } from "@/lib/api";
 import { LogOut, Check, X, Truck, ChevronDown, ChevronUp, Package, Plus, ArrowLeft, Edit2 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import LogoMark from "@/components/brand/LogoMark";
@@ -94,6 +94,7 @@ export default function SupplierPortal() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<SupplierProduct[]>([]);
   const [user, setUser] = useState<CurrentUser | null>(null);
+  const [languageSaving, setLanguageSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("PENDING");
@@ -151,12 +152,21 @@ export default function SupplierPortal() {
   }
 
   async function changeLanguage(nextLang: Lang) {
+    if (languageSaving) return;
+    const previousLanguage = lang;
+    setLanguageSaving(true);
     setLanguage(nextLang);
     setUser((current) => current ? { ...current, language: nextLang } : current);
     try {
       await api.patch("/auth/language", { language: nextLang });
+      invalidateCurrentSession();
     } catch {
-      toast(copy.genericError[nextLang], "error");
+      setLanguage(previousLanguage);
+      setUser((current) => current ? { ...current, language: previousLanguage } : current);
+      invalidateCurrentSession();
+      toast(copy.genericError[previousLanguage], "error");
+    } finally {
+      setLanguageSaving(false);
     }
   }
 
@@ -256,6 +266,8 @@ export default function SupplierPortal() {
                 <button
                   key={option}
                   onClick={() => changeLanguage(option)}
+                  disabled={languageSaving}
+                  aria-pressed={lang === option}
                   className={`rounded-md px-2 py-1 text-[11px] font-bold ${lang === option ? "bg-white text-brand-800" : "text-brand-200 hover:text-white"}`}
                 >
                   {option.toUpperCase()}

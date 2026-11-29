@@ -218,6 +218,9 @@ export function getFriendlyErrorMessage(message: string, lang: Lang): string {
   if (normalized === "No account found for this phone number") {
     return t("auth.error.accountNotFound", lang);
   }
+  if (normalized === "This phone number needs account review. Contact DukaPilot support.") {
+    return lang === "sw" ? "Nambari hii inahitaji ukaguzi wa akaunti. Wasiliana na msaada wa DukaPilot." : normalized;
+  }
 
   if (normalized === "Session expired") {
     return t("auth.error.sessionExpired", lang);
@@ -265,6 +268,7 @@ let authFailureHandled = false;
 const SESSION_HINT_KEY = "dukapilot_session_active";
 let currentSessionCache: { value: unknown; expiresAt: number } | null = null;
 let currentSessionRequest: Promise<unknown> | null = null;
+let currentSessionGeneration = 0;
 
 function handleAuthenticationFailure() {
   if (typeof window !== "undefined" && !authFailureHandled) {
@@ -533,13 +537,15 @@ export const api = {
 export async function getCurrentSession<T>(): Promise<T> {
   if (currentSessionCache && currentSessionCache.expiresAt > Date.now()) return currentSessionCache.value as T;
   if (currentSessionRequest) return currentSessionRequest as Promise<T>;
-  currentSessionRequest = api.get<T>("/auth/me")
+  const generation = currentSessionGeneration;
+  const request = api.get<T>("/auth/me")
     .then((value) => {
-      currentSessionCache = { value, expiresAt: Date.now() + 30_000 };
+      if (generation === currentSessionGeneration) currentSessionCache = { value, expiresAt: Date.now() + 30_000 };
       return value;
     })
-    .finally(() => { currentSessionRequest = null; });
-  return currentSessionRequest as Promise<T>;
+    .finally(() => { if (currentSessionRequest === request) currentSessionRequest = null; });
+  currentSessionRequest = request;
+  return request;
 }
 
 // Public pages may personalize optional content, but a missing session must
@@ -555,6 +561,7 @@ export async function getOptionalCurrentSession<T>(): Promise<T | null> {
 }
 
 export function invalidateCurrentSession() {
+  currentSessionGeneration += 1;
   currentSessionCache = null;
   currentSessionRequest = null;
 }

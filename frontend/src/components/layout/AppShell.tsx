@@ -33,7 +33,7 @@ import {
   Landmark,
   History,
 } from "lucide-react";
-import { ApiError, clearToken, api, getCurrentSession, markSessionActive } from "@/lib/api";
+import { ApiError, clearToken, api, getCurrentSession, invalidateCurrentSession, markSessionActive } from "@/lib/api";
 import { t, useLang, setLanguage as setAppLanguage, type Lang } from "@/lib/i18n";
 import LogoMark from "@/components/brand/LogoMark";
 import ShortcutUsageTracker from "@/components/analytics/ShortcutUsageTracker";
@@ -136,6 +136,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [sessionRetry, setSessionRetry] = useState(0);
+  const [languageSaving, setLanguageSaving] = useState(false);
+  const [languageError, setLanguageError] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [lowStockCount, setLowStockCount] = useState(0);
   const [subscription, setSubscription] = useState<{ daysLeft: number | null; status?: string; isActive?: boolean } | null>(null);
@@ -206,6 +208,15 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const syncLanguage = (event: Event) => {
+      const language = (event as CustomEvent<Lang>).detail;
+      if (language === "sw" || language === "en") setUser((current) => current ? { ...current, language } : current);
+    };
+    window.addEventListener("dukapilot:language-preference", syncLanguage);
+    return () => window.removeEventListener("dukapilot:language-preference", syncLanguage);
+  }, []);
+
+  useEffect(() => {
     const syncProductNameCase = (event: Event) => {
       const value = (event as CustomEvent<string>).detail;
       if (value !== "ORIGINAL" && value !== "UPPERCASE" && value !== "LOWERCASE") return;
@@ -261,16 +272,22 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }
 
   async function handleLanguageChange(nextLanguage: Lang) {
-    const previousLanguage = user?.language;
+    if (languageSaving) return;
+    const previousLanguage = lang;
+    setLanguageSaving(true);
+    setLanguageError(false);
     setAppLanguage(nextLanguage);
     setUser((current: User | null) => (current ? { ...current, language: nextLanguage } : current));
     try {
       await api.patch("/auth/language", { language: nextLanguage });
+      invalidateCurrentSession();
     } catch {
-      setUser((current: User | null) => (current ? { ...current, language: previousLanguage || "sw" } : current));
-      if (previousLanguage === "sw" || previousLanguage === "en") {
-        setAppLanguage(previousLanguage);
-      }
+      setUser((current: User | null) => (current ? { ...current, language: previousLanguage } : current));
+      setAppLanguage(previousLanguage);
+      invalidateCurrentSession();
+      setLanguageError(true);
+    } finally {
+      setLanguageSaving(false);
     }
   }
 
@@ -368,6 +385,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <div className="grid grid-cols-2 gap-1 rounded-xl bg-brand-900/30 p-1">
               <button
                 onClick={() => handleLanguageChange("sw")}
+                disabled={languageSaving || authLoading || !user}
+                aria-pressed={lang === "sw"}
                 className={clsx(
                   "px-2 py-2 rounded-lg text-xs font-semibold transition-colors min-h-0",
                   lang === "sw" ? "bg-white text-brand-800 shadow-sm" : "text-brand-100 hover:bg-white/10"
@@ -377,6 +396,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
               </button>
               <button
                 onClick={() => handleLanguageChange("en")}
+                disabled={languageSaving || authLoading || !user}
+                aria-pressed={lang === "en"}
                 className={clsx(
                   "px-2 py-2 rounded-lg text-xs font-semibold transition-colors min-h-0",
                   lang === "en" ? "bg-white text-brand-800 shadow-sm" : "text-brand-100 hover:bg-white/10"
@@ -385,6 +406,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 {t("app.english", lang)}
               </button>
             </div>
+            {languageError && <p role="alert" className="mt-2 text-xs text-amber-100">{lang === "sw" ? "Hatukuweza kuthibitisha lugha. Fungua upya au jaribu tena." : "Could not confirm the language change. Refresh or try again."}</p>}
           </div>
           <div className="flex items-center gap-3 px-3 py-2 mb-2">
             <div className="w-8 h-8 bg-brand-600 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0">
