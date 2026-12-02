@@ -72,6 +72,7 @@ test("request diagnostics omit bodies, IDs, queries, and unrelated routes", () =
   assert.equal(diagnosticRoute({ method: "GET", path: "/api/products", originalUrl: "/api/products?page=1&secret=private" }), "/api/products");
   assert.equal(diagnosticRoute({ method: "GET", path: "/api/products/summary", originalUrl: "/api/products/summary" }), "/api/products/summary");
   assert.equal(diagnosticRoute({ method: "GET", path: "/api/expenses", originalUrl: "/api/expenses?period=week" }), "/api/expenses");
+  assert.equal(diagnosticRoute({ method: "GET", path: "/api/services", originalUrl: "/api/services?page=1&search=private" }), "/api/services");
   assert.equal(diagnosticRoute({ method: "PATCH", path: "/api/settings/profile", originalUrl: "/api/settings/profile" }), "/api/settings/profile");
   assert.equal(diagnosticRoute({ method: "POST", path: "/api/cash-sessions/open", originalUrl: "/api/cash-sessions/open" }), "/api/cash-sessions/open");
   assert.equal(diagnosticRoute({ method: "POST", path: "/api/products/abc", originalUrl: "/api/products/abc" }), null);
@@ -89,7 +90,7 @@ test("slow-read diagnostics omit healthy fast requests but retain failed request
     fastRes.emit("finish");
     assert.equal(entries.length, 0);
 
-    const failedReq = { method: "GET", path: "/api/expenses", originalUrl: "/api/expenses?period=week", headers: {} };
+    const failedReq = { method: "GET", path: "/api/services", originalUrl: "/api/services?page=1&search=private", headers: {} };
     const failedRes = makeResponse();
     requestDiagnostics(failedReq, failedRes, () => {});
     failedRes.statusCode = 503;
@@ -100,7 +101,7 @@ test("slow-read diagnostics omit healthy fast requests but retain failed request
   }
 
   assert.equal(entries.length, 1);
-  assert.equal(entries[0].path, "/api/expenses");
+  assert.equal(entries[0].path, "/api/services");
   assert.equal(entries[0].status, 503);
   assert.equal(JSON.stringify(entries).includes("period=week"), false);
 });
