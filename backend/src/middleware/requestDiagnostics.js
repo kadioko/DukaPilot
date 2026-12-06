@@ -8,8 +8,9 @@ function diagnosticRoute(req) {
   if (req.method === "GET" && path === "/api/auth/me") return path;
   if (req.method === "GET" && (path === "/api/dashboard" || path.startsWith("/api/dashboard/"))) return path;
   if (req.method === "POST" && path === "/api/products") return path;
+  if (req.method === "PATCH" && /^\/api\/products\/[^/]+\/?$/i.test(path)) return "/api/products/:id";
   if (req.method === "POST" && path === "/api/cash-sessions/open") return path;
-  if (req.method === "GET" && ["/api/products", "/api/products/summary", "/api/expenses", "/api/services"].includes(path)) return path;
+  if (req.method === "GET" && ["/api/products", "/api/products/summary", "/api/expenses", "/api/services", "/api/settings", "/api/barcodes/settings", "/api/debts/customers"].includes(path)) return path;
   if (req.method === "PATCH" && path === "/api/settings/profile") return path;
   return null;
 }
@@ -19,6 +20,9 @@ const SLOW_DIAGNOSTIC_ROUTES = new Set([
   "GET /api/products/summary",
   "GET /api/expenses",
   "GET /api/services",
+  "GET /api/settings",
+  "GET /api/barcodes/settings",
+  "GET /api/debts/customers",
   "POST /api/cash-sessions/open",
   "PATCH /api/settings/profile",
 ]);

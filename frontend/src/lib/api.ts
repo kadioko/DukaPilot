@@ -37,6 +37,8 @@ export interface ApiRequestContext {
   method: string;
   attempt: number;
   durationMs?: number;
+  timeoutStage?: "headers" | "body";
+  timeoutTimerLagMs?: number;
   apiHostname: string;
   upstreamHostname?: string;
   transport: "same-origin-proxy" | "direct-api";
@@ -142,6 +144,8 @@ function reportApiFailure(error: ApiError, context: ApiRequestContext, reporting
     method: context.method,
     attempt: context.attempt,
     durationMs: context.durationMs,
+    timeoutStage: context.timeoutStage,
+    timeoutTimerLagMs: context.timeoutTimerLagMs,
     apiHostname: context.apiHostname,
     upstreamHostname: context.upstreamHostname,
     transport: context.transport,
@@ -206,6 +210,15 @@ function isAbortError(cause: unknown) {
 
 function nowMs() {
   return typeof performance === "undefined" ? Date.now() : performance.now();
+}
+
+function scheduleRequestTimeout(controller: AbortController, context: ApiRequestContext, stage: "headers" | "body") {
+  const deadline = nowMs() + REQUEST_TIMEOUT_MS;
+  return setTimeout(() => {
+    context.timeoutStage = stage;
+    context.timeoutTimerLagMs = Math.max(0, Math.round(nowMs() - deadline));
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
 }
 
 export function getFriendlyErrorMessage(message: string, lang: Lang): string {
@@ -343,12 +356,12 @@ async function request<T>(
   const cancelRequest = () => controller.abort();
   if (externalSignal?.aborted) cancelRequest();
   else externalSignal?.addEventListener("abort", cancelRequest, { once: true });
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeoutId = scheduleRequestTimeout(controller, context, "headers");
   try {
     res = await fetch(`${baseUrl}${path}`, { ...options, headers, credentials: "include", signal: controller.signal });
   } catch (cause) {
     if (externalSignal?.aborted) throw new DOMException("Request cancelled", "AbortError");
-    const timedOut = isAbortError(cause);
+    const timedOut = context.timeoutStage === "headers" || isAbortError(cause);
     const error = new ApiError(
       timedOut ? t("api.error.timeout", lang) : t("api.error.unavailable", lang),
       undefined,
@@ -401,13 +414,12 @@ async function request<T>(
   let payload: string | { error?: string; code?: string; details?: ApiErrorDetail[] } | null;
   if (externalSignal?.aborted) cancelRequest();
   else externalSignal?.addEventListener("abort", cancelRequest, { once: true });
-  let bodyTimedOut = false;
-  const bodyTimeoutId = setTimeout(() => { bodyTimedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+  const bodyTimeoutId = scheduleRequestTimeout(controller, context, "body");
   try {
     payload = isJson ? await res.json() : await res.text();
   } catch (cause) {
     if (externalSignal?.aborted) throw new DOMException("Request cancelled", "AbortError");
-    const failureType = !res.ok ? "HTTP" : bodyTimedOut ? "TIMEOUT" : cause instanceof SyntaxError ? "INVALID_RESPONSE" : "NETWORK";
+    const failureType = !res.ok ? "HTTP" : context.timeoutStage === "body" ? "TIMEOUT" : cause instanceof SyntaxError ? "INVALID_RESPONSE" : "NETWORK";
     const message = !res.ok ? getHttpErrorMessage(res.status, "", lang) : failureType === "TIMEOUT" ? t("api.error.timeout", lang) : failureType === "NETWORK" ? t("api.error.unavailable", lang) : t("auth.error.unexpectedResponse", lang);
     context.durationMs = Math.max(0, Math.round(nowMs() - startedAt));
     const error = new ApiError(message, undefined, res.status, context, failureType);

@@ -105,3 +105,25 @@ test("slow-read diagnostics omit healthy fast requests but retain failed request
   assert.equal(entries[0].status, 503);
   assert.equal(JSON.stringify(entries).includes("period=week"), false);
 });
+
+test("product edit outcomes can be correlated without logging the product ID", () => {
+  const req = { method: "PATCH", path: "/api/products/private-product-id", headers: {} };
+  const res = makeResponse();
+  const originalInfo = console.info;
+  const entries = [];
+  console.info = (line) => entries.push(JSON.parse(line));
+  try {
+    requestDiagnostics(req, res, () => {});
+    res.writableFinished = true;
+    res.emit("finish");
+  } finally {
+    console.info = originalInfo;
+  }
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].path, "/api/products/:id");
+  assert.equal(entries[0].requestId, res.headers["X-Request-ID"]);
+  assert.equal(JSON.stringify(entries).includes("private-product-id"), false);
+  for (const path of ["/api/settings", "/api/barcodes/settings", "/api/debts/customers"]) {
+    assert.equal(diagnosticRoute({ method: "GET", path }), path);
+  }
+});
