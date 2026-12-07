@@ -1,0 +1,7 @@
+{
+  "name": "dukapilot-railway-config",
+  "private": true,
+  "devDependencies": {
+    "railway": "3.19.1"
+  }
+}
