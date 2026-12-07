@@ -58,6 +58,9 @@
   "fingerprints": [
     {
       "value": "F7:FB:49:AE:75:B8:AA:D7:F0:BD:BA:10:C4:FC:EB:43:EA:68:3C:14:99:0E:06:8E:58:12:B5:90:E6:84:E8:3C"
+    },
+    {
+      "value": "3C:23:69:62:49:28:54:F6:53:EB:D6:DA:DB:1B:5D:4A:FA:40:14:EB:28:7E:65:00:20:F4:C0:4E:6D:24:ED:9F"
     }
   ],
   "additionalTrustedOrigins": [],

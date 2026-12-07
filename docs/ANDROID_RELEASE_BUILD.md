@@ -129,6 +129,7 @@ AAB locally with the protected upload key.
 
 1. Record the release version, version code, Play rollout track, date, and AAB SHA-256 in the release notes or changelog.
 2. Confirm the installed app opens `https://www.dukapilot.com` without a browser address bar. If it falls back to a browser tab, check `/.well-known/assetlinks.json` and the current Play app-signing certificate fingerprint.
+   Compare against the **app signing key**, not just the upload key, in Play Console's App signing page. The website association and `android/twa-manifest.json` must both include the certificates for supported Play releases. Keep the existing fingerprint during key transitions until older installs no longer need it. Android and browser verification caches may delay the effect of changes.
 3. Monitor Railway health, Vercel errors, Sentry, and Play Console crash/ANR reports for the first 24 hours.
 4. Keep the previous published release available for a staged rollback if needed.
 
