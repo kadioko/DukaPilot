@@ -140,6 +140,7 @@ AAB locally with the protected upload key.
 | Play rejects the upload key | Compare the AAB SHA-1 with the active upload certificate in Play Console. Do not generate a new key unless a reset is required. |
 | Play rejects the version | Increase `versionCode` in both Android version locations and build a new AAB. |
 | App opens with browser chrome | Verify Digital Asset Links at `https://www.dukapilot.com/.well-known/assetlinks.json` include the Play app-signing fingerprint. |
+| App shows plain text and unstyled controls | Check the phone's connection and update Android System WebView and the browser used by the app. Reopen DukaPilot with a working connection. The web service worker discards older DukaPilot asset caches when updated and does not retain failed stylesheet responses. If the issue continues, investigate the failing CSS request and the installed app's signing certificate; an address bar can indicate a Trusted Web Activity fallback. Do not clear app or browser storage without checking for unsynchronized offline sales first. |
 | Build fails after a tool upgrade | Run `git diff`, restore only the intended tooling change if needed, then use the Gradle/AGP versions recorded in the repository. |
 
 ## Security Rules

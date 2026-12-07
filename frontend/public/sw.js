@@ -1,6 +1,7 @@
 // DukaPilot service worker - offline sales support and fresh live navigation.
 
-const CACHE_NAME = "dukapilot-v6-20260927";
+const CACHE_NAME = "dukapilot-v7-20261207";
+const CACHE_PREFIX = "dukapilot-v";
 const PRECACHE_URLS = ["/manifest.json", "/offline.html"];
 
 self.addEventListener("install", (event) => {
@@ -11,10 +12,9 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) => Promise.all(
-      keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
-    ))
+      keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key))
+    )).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -23,6 +23,7 @@ self.addEventListener("fetch", (event) => {
 
   if (
     request.method !== "GET" ||
+    url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/_api/") ||
     url.protocol === "chrome-extension:"
@@ -44,11 +45,17 @@ self.addEventListener("fetch", (event) => {
     /\.(png|jpg|jpeg|svg|ico|woff2?|ttf|css)$/.test(url.pathname)
   ) {
     event.respondWith(
-      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+      caches.open(CACHE_NAME).catch(() => null).then(async (cache) => {
+        const cached = cache && await cache.match(request).catch(() => null);
+        if (cached) return cached;
+        const response = await fetch(request);
+        const contentType = response.headers.get("content-type") || "";
+        const isCss = request.destination === "style" || url.pathname.endsWith(".css");
+        if (cache && response.ok && response.status === 200 && (!isCss || /^text\/css(?:\s*;|$)/i.test(contentType))) {
+          event.waitUntil(cache.put(request, response.clone()).catch(() => {}));
+        }
         return response;
-      }))
+      })
     );
   }
 });

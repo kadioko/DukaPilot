@@ -6,16 +6,21 @@ the existing backend configuration and must be planned before each apply.
 
 ## Migration status
 
-The old `backend/railway.toml` is still in use. The new configuration has been
-planned, but not applied or deployed. On 2026-11-30, Railway migration status
+The old `backend/railway.toml` is still in use. On 2026-12-07 the new settings
+were applied and Railway redeployed successfully, but the migration is not
+complete: a subsequent IaC plan still reports the builder as `DOCKERFILE` while
+the service API reports `NIXPACKS`. Do not remove the old file or repeatedly
+apply the plan until this discrepancy is understood and a fresh plan is clean.
+Railway migration status
 reported no explicitly configured file path; the legacy file is automatically
 detected at the backend service root. Recheck this before rollout: the latest
 deployment still records `/backend/railway.toml` as its config file.
 
-The legacy file sets restart policy `ON_FAILURE` with five retries. The
-generated IaC does not include restart policy settings. Before removing the
-legacy file, set and verify the same policy in the Railway service settings;
-do not assume the dashboard currently matches the file override.
+The legacy file sets restart policy `ON_FAILURE` with five retries. The initial
+generated IaC omitted that policy, and applying it reset the service setting to
+10 retries. The IaC now specifies the intended policy and the service API
+confirmed five retries after the second apply. Verify the effective deployment
+settings as well as the service settings after every apply and deployment.
 
 ## Safe rollout
 
