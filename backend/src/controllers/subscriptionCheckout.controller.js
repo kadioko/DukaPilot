@@ -192,7 +192,10 @@ const adminRetryException = wrap(async (req, res) => {
 
 const webhook = wrap(async (req, res) => {
   if (!ntzs.verifySignature(req.rawBody, req.headers["x-webhook-timestamp"], req.headers["x-webhook-signature"], process.env.NTZS_WEBHOOK_SECRET)) return res.status(401).json({ error: "Invalid signature" });
-  const event = req.body;
+  const event = {
+    type: req.body?.event ?? req.body?.type,
+    data: req.body?.data,
+  };
   // Wallet events are verified again against the provider record before the
   // internal ledger changes. Returning 503 for a matching event that cannot
   // yet be reconciled asks the provider to retry rather than losing it.

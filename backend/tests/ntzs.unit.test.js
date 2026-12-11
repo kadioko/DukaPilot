@@ -142,6 +142,82 @@ test("reconciliation activates once and never overrides suspension or pending pa
   } finally { ntzs.request = original; }
 });
 
+test("signed nTZS webhooks reconcile the documented event envelope and ignore test deposits", async (t) => {
+  const prismaPath = require.resolve("../src/lib/prisma");
+  const walletPath = require.resolve("../src/services/merchantWallet.service");
+  const controllerPath = require.resolve("../src/controllers/subscriptionCheckout.controller");
+  const cachedModules = [prismaPath, walletPath, controllerPath].map((id) => [id, require.cache[id]]);
+  const secret = "test-webhook-secret";
+  const previousSecret = process.env.NTZS_WEBHOOK_SECRET;
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.NTZS_WEBHOOK_SECRET;
+    else process.env.NTZS_WEBHOOK_SECRET = previousSecret;
+    for (const [id, cached] of cachedModules) {
+      if (cached) require.cache[id] = cached;
+      else delete require.cache[id];
+    }
+  });
+  process.env.NTZS_WEBHOOK_SECRET = secret;
+
+  let current = { ...checkout };
+  let payments = 0;
+  const shop = { id: checkout.shopId, plan: checkout.plan, isActive: true, subscriptionEndsAt: null };
+  const walletLookup = t.mock.fn(async () => null);
+  const db = {
+    merchantWalletTransaction: { findUnique: walletLookup },
+    subscriptionCheckout: {
+      findUnique: async () => current,
+      update: async ({ data }) => (current = { ...current, ...data }),
+    },
+    subscriptionPayment: { create: async () => { payments++; } },
+    shop: { count: async () => 0, findUnique: async () => shop, update: async () => {} },
+    $queryRaw: async () => [],
+    $transaction: async (callback) => callback(db),
+  };
+  require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: db };
+  delete require.cache[walletPath];
+  delete require.cache[controllerPath];
+  const { webhook } = require(controllerPath);
+  const readDeposit = t.mock.method(ntzs, "request", async (url) => {
+    assert.equal(url, `/deposits/${checkout.providerId}`);
+    return { ...deposit, status: "minted", livemode: true };
+  });
+
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  async function send(body, signatureOverride) {
+    const rawBody = Buffer.from(JSON.stringify(body));
+    const signature = crypto.createHmac("sha256", secret).update(`${timestamp}.`).update(rawBody).digest("hex");
+    let status = 200;
+    let response;
+    await webhook({
+      body,
+      rawBody,
+      headers: { "x-webhook-timestamp": timestamp, "x-webhook-signature": signatureOverride ?? signature },
+    }, {
+      status(code) { status = code; return this; },
+      json(value) { response = value; },
+    }, (error) => { throw error; });
+    return { status, response };
+  }
+
+  const payload = { event: "deposit.completed", data: { depositId: checkout.providerId, livemode: true }, timestamp };
+  assert.equal((await send(payload, "0".repeat(64))).status, 401);
+  assert.deepEqual(await send({ ...payload, data: { ...payload.data, livemode: false } }),
+    { status: 200, response: { received: true } });
+  assert.deepEqual(await send({ event: "webhook.test", data: {}, timestamp }),
+    { status: 200, response: { received: true } });
+  assert.equal(walletLookup.mock.callCount(), 0);
+  assert.equal(readDeposit.mock.callCount(), 0);
+
+  assert.deepEqual(await send(payload), { status: 200, response: { received: true } });
+  assert.equal(current.status, "CONFIRMED");
+  assert.equal(readDeposit.mock.callCount(), 1);
+  assert.deepEqual(await send({ type: payload.event, data: payload.data }), { status: 200, response: { received: true } });
+  assert.equal(walletLookup.mock.callCount(), 2);
+  assert.equal(readDeposit.mock.callCount(), 1);
+  assert.equal(payments, 1);
+});
+
 test("review recovery reuses the original checkout for provider idempotency", async () => {
   const prismaPath = path.resolve(__dirname, "../src/lib/prisma.js");
   const controllerPath = path.resolve(__dirname, "../src/controllers/subscriptionCheckout.controller.js");
