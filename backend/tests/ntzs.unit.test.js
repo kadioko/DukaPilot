@@ -148,16 +148,21 @@ test("signed nTZS webhooks reconcile the documented event envelope and ignore te
   const controllerPath = require.resolve("../src/controllers/subscriptionCheckout.controller");
   const cachedModules = [prismaPath, walletPath, controllerPath].map((id) => [id, require.cache[id]]);
   const secret = "test-webhook-secret";
+  const sandboxSecret = "sandbox-webhook-secret";
   const previousSecret = process.env.NTZS_WEBHOOK_SECRET;
+  const previousSandboxSecret = process.env.NTZS_SANDBOX_WEBHOOK_SECRET;
   t.after(() => {
     if (previousSecret === undefined) delete process.env.NTZS_WEBHOOK_SECRET;
     else process.env.NTZS_WEBHOOK_SECRET = previousSecret;
+    if (previousSandboxSecret === undefined) delete process.env.NTZS_SANDBOX_WEBHOOK_SECRET;
+    else process.env.NTZS_SANDBOX_WEBHOOK_SECRET = previousSandboxSecret;
     for (const [id, cached] of cachedModules) {
       if (cached) require.cache[id] = cached;
       else delete require.cache[id];
     }
   });
   process.env.NTZS_WEBHOOK_SECRET = secret;
+  process.env.NTZS_SANDBOX_WEBHOOK_SECRET = sandboxSecret;
 
   let current = { ...checkout };
   let payments = 0;
@@ -184,9 +189,9 @@ test("signed nTZS webhooks reconcile the documented event envelope and ignore te
   });
 
   const timestamp = String(Math.floor(Date.now() / 1000));
-  async function send(body, signatureOverride) {
+  async function send(body, { signingSecret = secret, signatureOverride } = {}) {
     const rawBody = Buffer.from(JSON.stringify(body));
-    const signature = crypto.createHmac("sha256", secret).update(`${timestamp}.`).update(rawBody).digest("hex");
+    const signature = crypto.createHmac("sha256", signingSecret).update(`${timestamp}.`).update(rawBody).digest("hex");
     let status = 200;
     let response;
     await webhook({
@@ -201,10 +206,13 @@ test("signed nTZS webhooks reconcile the documented event envelope and ignore te
   }
 
   const payload = { event: "deposit.completed", data: { depositId: checkout.providerId, livemode: true }, timestamp };
-  assert.equal((await send(payload, "0".repeat(64))).status, 401);
+  assert.equal((await send(payload, { signatureOverride: "0".repeat(64) })).status, 401);
+  assert.equal((await send(payload, { signingSecret: sandboxSecret })).status, 401);
   assert.deepEqual(await send({ ...payload, data: { ...payload.data, livemode: false } }),
     { status: 200, response: { received: true } });
-  assert.deepEqual(await send({ event: "webhook.test", data: {}, timestamp }),
+  assert.deepEqual(await send({ ...payload, data: { ...payload.data, livemode: false } }, { signingSecret: sandboxSecret }),
+    { status: 200, response: { received: true } });
+  assert.deepEqual(await send({ event: "webhook.test", data: {}, timestamp }, { signingSecret: sandboxSecret }),
     { status: 200, response: { received: true } });
   assert.equal(walletLookup.mock.callCount(), 0);
   assert.equal(readDeposit.mock.callCount(), 0);
