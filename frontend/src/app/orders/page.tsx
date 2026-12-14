@@ -1,4 +1,5 @@
 "use client";
+import PurchaseRequests from "./PurchaseRequests";
 import QuoteComparison, { type Selection } from "./QuoteComparison";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
@@ -52,6 +53,7 @@ interface OrderItem {
 }
 
 interface Order {
+  purchaseRequest?: { id: string } | null;
   id: string;
   status: string;
   invoiceNumber?: string | null;
@@ -88,6 +90,12 @@ export default function OrdersPage() {
   const [minimumStockDraft, setMinimumStockDraft] = useState("5");
   const [orderItems, setOrderItems] = useState<{ productId: string; name: string; unit: string; quantity: number; unitPrice?: number }[]>([]);
   const [chosen, setChosen] = useState<Selection | null>(null);
+  const [offers, setOffers] = useState<Selection[]>([]);
+  const [staff, setStaff] = useState(false);
+  const [required, setRequired] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const retry = useRef<{ details: string; key: string } | null>(null);
+  const requestOnly = staff && required;
   const catalogRequest = useRef(0);
   const cartKey = JSON.stringify(orderItems.map(item => [item.productId, item.quantity]));
   const [note, setNote] = useState("");
@@ -107,8 +115,10 @@ export default function OrdersPage() {
     setLoadError(null);
     const params = statusFilter !== "all" ? `?status=${statusFilter}` : "";
     try {
-      const data = await api.get<{ orders: Order[] }>(`/orders${params}`);
+      const data = await api.get<{ orders: Order[]; isStaff?: boolean; approvalRequired?: boolean }>(`/orders${params}`);
       setOrders(data.orders);
+      setStaff(data.isStaff === true);
+      setRequired(data.approvalRequired === true);
       setInvoiceDrafts(Object.fromEntries(data.orders.map((order) => [order.id, order.invoiceNumber || ""])));
       setStatusDrafts(Object.fromEntries(data.orders.map((order) => [order.id, order.status])));
     } catch (error) {
@@ -241,7 +251,7 @@ export default function OrdersPage() {
     setOrderItems(lowItems);
   }
 
-  async function handleCreate() {
+  async function handleCreate(submitRequest = false) {
     if (!selectedSupplier || orderItems.length === 0) return;
     setSaving(true);
     try {
@@ -253,6 +263,18 @@ export default function OrdersPage() {
         note: note || undefined,
         invoiceNumber: invoiceNumber.trim() || undefined,
       };
+      if (submitRequest) {
+        const request = { ...payload, offers: chosen ? offers : [] };
+        const details = JSON.stringify(request);
+        if (details !== retry.current?.details) retry.current = { details, key: crypto.randomUUID() };
+        await api.post("/orders/requests", { ...request, requestKey: retry.current.key });
+        retry.current = null;
+        setRevision(current => current + 1);
+        setShowForm(false);
+        setOrderItems([]);
+        toast(lang === "sw" ? "Ombi limetumwa kwa mmiliki." : "Request submitted to the owner.", "success");
+        return;
+      }
       const data = editOrder
         ? await api.patch<{ order: Order; whatsappMessage: { message: string; whatsappUrl: string | null } }>(`/orders/${editOrder.id}`, payload)
         : await api.post<{ order: Order; whatsappMessage: { message: string; whatsappUrl: string | null } }>("/orders", payload);
@@ -289,6 +311,7 @@ export default function OrdersPage() {
 
   function openNewOrder() {
     setChosen(null);
+    retry.current = null;
     catalogRequest.current++;
     setEditOrder(null);
     setShowForm(true);
@@ -381,6 +404,8 @@ export default function OrdersPage() {
             <span className="hidden sm:inline">{t("orders.newOrder", lang)}</span>
           </button>
         </div>
+
+        {!loadError && <PurchaseRequests sw={lang === "sw"} staff={staff} required={required} revision={revision} refresh={fetchOrders} />}
 
         {/* Status filter */}
         <div className="flex gap-2 overflow-x-auto pb-2 mb-4">
@@ -488,18 +513,18 @@ export default function OrdersPage() {
                         className="flex items-center gap-1.5 text-xs bg-green-50 text-green-700 border border-green-200 px-3 py-1.5 rounded-lg font-medium min-h-0">
                         <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
                       </button>
-                      {order.status === "DELIVERED" || order.status === "CANCELLED" ? (
+                      {!requestOnly && (order.status === "DELIVERED" || order.status === "CANCELLED") ? (
                         <button onClick={() => handleReorder(order.id)}
                           className="flex items-center gap-1.5 text-xs bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1.5 rounded-lg font-medium min-h-0">
                           <RotateCcw className="w-3.5 h-3.5" /> {t("orders.reorder", lang)}
                         </button>
                       ) : null}
-                      {order.status === "PENDING" && (
+                      {!requestOnly && !order.purchaseRequest && order.status === "PENDING" && (
                         <button onClick={() => openEditOrder(order)} className="flex items-center gap-1.5 text-xs bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1.5 rounded-lg font-medium min-h-0">
                           <Pencil className="w-3.5 h-3.5" /> {lang === "sw" ? "Hariri" : "Edit"}
                         </button>
                       )}
-                      {(order.status === "PENDING" || (order.status === "CANCELLED" && !order.items.some((item) => item.receivedQuantity > 0))) && (
+                      {!requestOnly && !order.purchaseRequest && (order.status === "PENDING" || (order.status === "CANCELLED" && !order.items.some((item) => item.receivedQuantity > 0))) && (
                         <button onClick={() => handleDelete(order)} className="flex items-center gap-1.5 text-xs bg-red-50 text-red-700 border border-red-200 px-3 py-1.5 rounded-lg font-medium min-h-0">
                           <Trash2 className="w-3.5 h-3.5" /> {lang === "sw" ? "Futa" : "Delete"}
                         </button>
@@ -583,7 +608,8 @@ export default function OrdersPage() {
               </div>
 
               {!editOrder && orderItems.length > 0 && <QuoteComparison key={cartKey} sw={lang === "sw"}
-                lines={orderItems} suppliers={suppliers} onChoose={selection => {
+                lines={orderItems} suppliers={suppliers} onChoose={(selection, quotes) => {
+                  setOffers(quotes || []);
                   if (!selection) return clearChosen();
                   setChosen(selection);
                   void selectSupplier(selection.supplierId);
@@ -626,10 +652,14 @@ export default function OrdersPage() {
 
               <div className="flex gap-2">
                 <button onClick={() => { setShowForm(false); setEditOrder(null); }} className="flex-1 border border-gray-300 text-gray-600 py-2.5 rounded-lg text-sm">{t("common.cancel", lang)}</button>
-                <button onClick={handleCreate} disabled={saving || !selectedSupplier || orderItems.length === 0}
+                {staff && !editOrder && <button type="button" onClick={() => void handleCreate(true)} disabled={saving || !selectedSupplier || !orderItems.length}
+                  className="flex-1 rounded-lg border border-brand-600 p-2 text-sm font-semibold text-brand-800 disabled:opacity-50">
+                  {lang === "sw" ? "Omba idhini" : "Request approval"}
+                </button>}
+                {!requestOnly && <button onClick={() => void handleCreate()} disabled={saving || !selectedSupplier || orderItems.length === 0}
                   className="flex-1 bg-brand-600 text-white py-2.5 rounded-lg text-sm font-medium disabled:opacity-60">
                   {saving ? "..." : (editOrder ? (lang === "sw" ? "Hifadhi mabadiliko" : "Save changes") : t("orders.submit", lang))}
-                </button>
+                </button>}
               </div>
             </div>
           </div>

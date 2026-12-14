@@ -279,6 +279,9 @@ export default function DailyClosePage() {
           <button type="button" onClick={() => { load(); loadHistory(); }} className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-300 text-gray-600" title={lang === "sw" ? "Sasisha" : "Refresh"} aria-label={lang === "sw" ? "Sasisha" : "Refresh"}><RefreshCw className="h-4 w-4" /></button>
         </header>
         {data?.canViewCollections && <CollectionsCheck sw={lang === "sw"} />}
+        {cashOwner && <Link href="/daily-close/books" className="block rounded-xl border border-brand-200 bg-white p-4 font-semibold text-brand-800">
+          {lang === "sw" ? "Vitabu vya hesabu · Leja na mizania" : "Accounting books · Ledger and trial balance"}
+        </Link>}
         {cashOwner && <Link href="/cash-on-hand" className="inline-flex items-center gap-2 text-sm font-semibold text-brand-700 underline"><WalletCards className="h-4 w-4" />{lang === "sw" ? "Rekodi makabidhiano ya fedha" : "Record a cash handover"}</Link>}
 
         {!closeTarget ? (data?.canOpenOwnSession === false ? <ShiftSupervisorCard lang={lang} teamOpenCount={openTeamSessions.length} /> : <>

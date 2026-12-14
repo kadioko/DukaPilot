@@ -160,6 +160,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
     if (pathname === "/receiving" || pathname.startsWith("/receiving/")) return permissions.canManageStock && permissions.canViewReports;
     if (pathname === "/supplier-balances" || pathname.startsWith("/supplier-balances/")) return permissions.canManageStock && permissions.canViewReports;
     if (pathname === "/orders" || pathname.startsWith("/orders/")) return permissions.canManageStock && permissions.canViewReports;
+    if (pathname === "/daily-close/books") return false;
     if (pathname === "/daily-close" || pathname.startsWith("/daily-close/")) return permissions.canSell || permissions.canManageCashSessions;
     if (["/sales", "/debts", "/orders/customers"].some((route) => pathname === route || pathname.startsWith(`${route}/`))) return permissions.canSell;
     if (pathname === "/sale-prices") return permissions.canViewSalePrices || permissions.canSell;

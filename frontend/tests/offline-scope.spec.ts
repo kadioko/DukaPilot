@@ -1,4 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+type Stored = { id: string; payload?: { clientReference?: string } };
+function stored(page: Page, scope: string): Promise<Stored[]> {
+  return page.evaluate(scope => new Promise<Stored[]>((resolve, reject) => {
+    const open = indexedDB.open("dukapilot-offline-sales");
+    open.onsuccess = () => {
+      const db = open.result;
+      const read = db.transaction("pending").objectStore("pending").get(scope);
+      read.onsuccess = () => resolve(read.result || []);
+      read.onerror = () => reject(read.error);
+      db.close();
+    };
+    open.onerror = () => reject(open.error);
+  }), scope);
+}
 
 test("offline sales stay isolated to the authenticated shop and staff identity", async ({ page }) => {
   let identity = { id: "owner-a", businessShopId: "shop-a", shop: { id: "shop-a", name: "Shop A" } };
@@ -21,13 +36,13 @@ test("offline sales stay isolated to the authenticated shop and staff identity",
   await page.locator("button").filter({ hasText: "Sukari" }).click();
   await page.getByRole("button", { name: /complete sale/i }).click();
   await expect(page.getByText(/1 pending sync/i)).toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("dukapilot_pending_sales:shop-a_shop-a_owner-a") || "[]").length)).toBe(1);
+  expect(await stored(page, "shop-a_shop-a_owner-a")).toHaveLength(1);
 
   identity = { id: "owner-b", businessShopId: "shop-b", shop: { id: "shop-b", name: "Shop B" } };
   await page.reload();
   await expect(page.getByText(/1 pending sync/i)).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem("dukapilot_pending_sales:shop-b_shop-b_owner-b"))).toBeNull();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("dukapilot_pending_sales:shop-a_shop-a_owner-a") || "[]").length)).toBe(1);
+  expect(await stored(page, "shop-b_shop-b_owner-b")).toHaveLength(0);
+  expect(await stored(page, "shop-a_shop-a_owner-a")).toHaveLength(1);
 });
 
 test("malformed offline sale stays recoverable and does not crash Sales", async ({ page }) => {
@@ -61,7 +76,8 @@ test("malformed offline sale stays recoverable and does not crash Sales", async 
   await expect(page.getByText("This saved sale is incomplete. Review or remove it before syncing.").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(2);
   expect(salePosts).toBe(0);
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("dukapilot_pending_sales:shop-c_shop-c_owner-c") || "[]"));
+  expect(await page.evaluate(() => localStorage.getItem("dukapilot_pending_sales:shop-c_shop-c_owner-c"))).toBeNull();
+  const saved = await stored(page, "shop-c_shop-c_owner-c");
   expect(saved).toHaveLength(2);
   expect(saved[0].payload).toEqual({});
   expect(saved[1].payload).toBeUndefined();
@@ -98,7 +114,7 @@ test("a sale queued during sync survives the earlier sale being acknowledged", a
     }
     return route.fulfill({ json: { items: [], customers: [], settings: {}, products: [], sales: [], unreadCount: 0 } });
   });
-  const queue = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "[]"), key);
+  const queue = () => stored(page, "shop-a_shop-a_owner-a");
   await page.goto("/sales");
   try {
     await expect.poll(() => syncing).toBe(true);
@@ -112,5 +128,48 @@ test("a sale queued during sync survives the earlier sale being acknowledged", a
   const saved = await queue();
   expect(saved).toHaveLength(1);
   expect(saved[0].id).not.toBe("original");
-  expect(saved[0].payload.clientReference).toBe(saved[0].id);
+  expect(saved[0].payload?.clientReference).toBe(saved[0].id);
+});
+
+test("two tabs keep both offline sales and only one tab resends each reference", async ({ page, context }) => {
+  const tab = await context.newPage();
+  const pages = [page, tab];
+  const scope = "shop-a_shop-a_owner-a";
+  const calls: string[] = [];
+  let offline = true;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await context.route("**/*api/**", async route => {
+    const url = route.request().url();
+    if (url.endsWith("/auth/me")) return route.fulfill({ json: { user: {
+      id: "owner-a", businessShopId: "shop-a", shop: { id: "shop-a", name: "Shop A" }, role: "MERCHANT", language: "en",
+    } } });
+    if (url.includes("/products?")) return route.fulfill({ json: { products: [
+      { id: "p", name: "Sukari", unit: "pcs", sellingPrice: 3000, buyingPrice: 2000, currentStock: 10, doesNotExpire: true },
+    ], pagination: { total: 1 } } });
+    if (url.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    if (url.endsWith("/sales") && route.request().method() === "POST") {
+      if (offline) return route.abort("failed");
+      calls.push(route.request().postDataJSON().clientReference);
+      await hold;
+      return route.fulfill({ json: { sale: { id: "sale" } } });
+    }
+    return route.fulfill({ json: { items: [], customers: [], settings: {}, products: [], sales: [], unreadCount: 0 } });
+  });
+  await Promise.all(pages.map(async p => {
+    await p.goto("/sales");
+    await p.locator("button").filter({ hasText: "Sukari" }).click();
+  }));
+  await Promise.all(pages.map(p => p.getByRole("button", { name: /complete sale/i }).click()));
+  for (const p of pages) await expect(p.getByText(/2 pending sync/i)).toBeVisible();
+  const ids = (await stored(page, scope)).map(row => row.id);
+  expect(new Set(ids).size).toBe(2);
+  offline = false;
+  try {
+    await Promise.all(pages.map(p => p.evaluate(() => window.dispatchEvent(new Event("online")))));
+    await expect.poll(() => calls.length).toBe(1);
+  } finally { release(); }
+  await expect.poll(() => stored(page, scope)).toHaveLength(0);
+  for (const p of pages) await expect(p.getByText(/pending sync/i)).toHaveCount(0);
+  expect(calls.sort()).toEqual(ids.sort());
 });

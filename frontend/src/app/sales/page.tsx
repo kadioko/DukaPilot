@@ -11,7 +11,7 @@ import DateSelect from "@/components/ui/DateSelect";
 import { CurrencyInput } from "@/components/ui/CurrencyInput";
 import { normalizeWhatsAppNumber } from "@/lib/phone";
 import ReceiptActions from "@/components/sales/ReceiptActions";
-import { legacyPendingOfflineSalesCount, offlineSalesScope, scopedOfflineKey, setActiveOfflineSalesScope } from "@/lib/offlineSalesStorage";
+import { type PendingSale, pendingSalesTransaction, watchPendingSales, legacyPendingOfflineSalesCount, offlineSalesScope, scopedOfflineKey, setActiveOfflineSalesScope } from "@/lib/offlineSalesStorage";
 import { activePromotionPrice } from "@/lib/productPricing";
 
 interface Product {
@@ -62,23 +62,6 @@ interface ReturnLineDraft {
   damagedQuantity: string;
 }
 
-interface PendingSale {
-  branchId?: string;
-  id: string;
-  createdAt: string;
-  total: number;
-  attempts?: number;
-  lastError?: string;
-  payload?: {
-    items?: Array<{ productId?: string; serviceId?: string; quantity: number; unitPrice: number }>;
-    saleMode: "RETAIL" | "WHOLESALE";
-    paymentMethod: string;
-    paymentRef?: string;
-    customerName?: string;
-    customerPhone?: string;
-  };
-}
-
 interface CustomerRecord {
   name: string;
   phone: string;
@@ -106,38 +89,6 @@ const PAYMENT_METHODS = [
 const SYNC_DEVICE_KEY = "dukapilot_sync_device_id";
 const SYNC_DEVICE_LABEL_KEY = "dukapilot_sync_device_label";
 
-function readPendingSales(scope: string | null): PendingSale[] {
-  if (typeof window === "undefined" || !scope) return [];
-  try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(scopedOfflineKey("pending", scope)) || "[]");
-    const entries = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" ? [parsed] : [];
-    return entries.map((entry, index) => {
-      const value = entry && typeof entry === "object" && !Array.isArray(entry)
-        ? entry as Record<string, unknown>
-        : {};
-      const payload = value.payload && typeof value.payload === "object" && !Array.isArray(value.payload)
-        ? value.payload as PendingSale["payload"]
-        : undefined;
-      return {
-        ...value,
-        id: typeof value.id === "string" && value.id ? value.id : `invalid-offline-sale-${index}`,
-        branchId: typeof value.branchId === "string" ? value.branchId : "",
-        createdAt: typeof value.createdAt === "string" ? value.createdAt : new Date().toISOString(),
-        total: typeof value.total === "number" && Number.isFinite(value.total) ? value.total : 0,
-        attempts: typeof value.attempts === "number" && Number.isFinite(value.attempts) ? value.attempts : 0,
-        lastError: typeof value.lastError === "string" ? value.lastError : undefined,
-        payload,
-      } as PendingSale;
-    });
-  } catch {
-    return [];
-  }
-}
-
-function writePendingSales(scope: string, sales: PendingSale[]) {
-  window.localStorage.setItem(scopedOfflineKey("pending", scope), JSON.stringify(sales));
-}
-
 function readSyncHistory(scope: string | null): SyncEvent[] {
   if (typeof window === "undefined" || !scope) return [];
   try {
@@ -148,7 +99,8 @@ function readSyncHistory(scope: string | null): SyncEvent[] {
 }
 
 function writeSyncHistory(scope: string, events: SyncEvent[]) {
-  window.localStorage.setItem(scopedOfflineKey("history", scope), JSON.stringify(events.slice(0, 10)));
+  try { window.localStorage.setItem(scopedOfflineKey("history", scope), JSON.stringify(events.slice(0, 10))); }
+  catch { /* Sync history is optional. The durable queue is stored separately. */ }
 }
 
 function newLocalId() {
@@ -364,21 +316,18 @@ export default function SalesPage() {
     if (syncingRef.current || !offlineScope) return;
     syncingRef.current = true;
     setSyncing(true);
-    const pending = readPendingSales(offlineScope);
-    if (pending.length === 0) {
-      setPendingSales([]);
-      setLastSyncAt(new Date().toISOString());
-      syncingRef.current = false;
-      setSyncing(false);
-      return;
-    }
-
-    try {
+    const sync = async () => {
+      const pending = await pendingSalesTransaction(offlineScope);
+      setPendingSales(pending);
+      if (!pending.length) {
+        setLastSyncAt(new Date().toISOString());
+        return;
+      }
       const synced = new Set<string>();
       const failed = new Map<string, PendingSale>();
       const events: SyncEvent[] = [];
       for (const sale of pending) {
-        if (!sale.payload || !Array.isArray(sale.payload.items) || sale.payload.items.length === 0) {
+        if (!sale.payload?.clientReference || !Array.isArray(sale.payload.items) || sale.payload.items.length === 0) {
           const message = lang === "sw"
             ? "Mauzo yaliyohifadhiwa hayajakamilika. Kagua au yaondoe kabla ya kusawazisha."
             : "This saved sale is incomplete. Review or remove it before syncing.";
@@ -420,10 +369,9 @@ export default function SalesPage() {
       }
       // A cashier can queue or remove sales while the network requests are in flight.
       // Apply only the results of this batch to the current queue.
-      const remaining = readPendingSales(offlineScope)
+      const remaining = await pendingSalesTransaction(offlineScope, rows => rows
         .filter((sale) => !synced.has(sale.id))
-        .map((sale) => failed.get(sale.id) ?? sale);
-      writePendingSales(offlineScope, remaining);
+        .map((sale) => failed.get(sale.id) ?? sale));
       if (events.length > 0) {
         const nextHistory = [...events, ...readSyncHistory(offlineScope)];
         writeSyncHistory(offlineScope, nextHistory);
@@ -435,6 +383,16 @@ export default function SalesPage() {
         toast(lang === "sw" ? "Mauzo ya bila intaneti yamesawazishwa." : "Offline sales synced.", "success");
         refreshProducts();
       }
+    };
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request("dukapilot-sync:" + offlineScope, { ifAvailable: true }, async lock => {
+          if (lock) await sync();
+          else setPendingSales(await pendingSalesTransaction(offlineScope));
+        });
+      } else await sync();
+    } catch {
+      toast(lang === "sw" ? "Hifadhi ya mauzo haipatikani. Jaribu tena." : "Could not access offline sales. Try again.", "error");
     } finally {
       syncingRef.current = false;
       setSyncing(false);
@@ -443,7 +401,9 @@ export default function SalesPage() {
 
   useEffect(() => {
     if (!offlineScope) return;
-    setPendingSales(readPendingSales(offlineScope));
+    const unsubscribe = watchPendingSales(offlineScope, () => {
+      pendingSalesTransaction(offlineScope).then(setPendingSales).catch(() => {});
+    });
     setSyncHistory(readSyncHistory(offlineScope));
     setIsOnline(typeof navigator === "undefined" ? true : navigator.onLine);
     syncPendingSales().catch(() => {});
@@ -455,6 +415,7 @@ export default function SalesPage() {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
     return () => {
+      unsubscribe();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
@@ -486,7 +447,7 @@ export default function SalesPage() {
     setSyncHistory([]);
   }
 
-  function removePendingSale(id: string) {
+  async function removePendingSale(id: string) {
     const sale = pendingSales.find((item) => item.id === id);
     if (!sale?.lastError) return;
     const confirmed = window.confirm(lang === "sw"
@@ -494,9 +455,17 @@ export default function SalesPage() {
       : "Remove this offline sale? Only do this if you recorded it manually.");
     if (!confirmed) return;
     if (!offlineScope) return;
-    const nextPending = readPendingSales(offlineScope).filter((item) => item.id !== id);
-    writePendingSales(offlineScope, nextPending);
-    setPendingSales(nextPending);
+    try {
+      const remove = () => pendingSalesTransaction(offlineScope, rows => rows.filter(item => item.id !== id));
+      const remaining = navigator.locks
+        ? await navigator.locks.request("dukapilot-sync:" + offlineScope, { ifAvailable: true }, lock => lock ? remove() : null)
+        : await remove();
+      if (!remaining) throw new Error("Busy");
+      setPendingSales(remaining);
+    } catch {
+      toast(lang === "sw" ? "Haikuondolewa. Jaribu tena." : "Could not remove the sale. Try again.", "error");
+      return;
+    }
     reportSyncEvent({ status: "REMOVED", total: sale.total, message: sale.lastError, attempts: sale.attempts || 0, localId: sale.id });
     toast(lang === "sw" ? "Mauzo ya bila intaneti yameondolewa." : "Offline sale removed.", "success");
   }
@@ -881,10 +850,15 @@ export default function SalesPage() {
       const message = e instanceof Error ? e.message : t("common.error", lang);
       const canQueue = typeof navigator !== "undefined" && (!navigator.onLine || isNetworkError(e));
       if (canQueue && offlineScope) {
-        const queued = [
-          ...readPendingSales(offlineScope),
-          { id: clientReference, branchId: selectedBranchId(), createdAt: new Date().toISOString(), total, attempts: 0, payload },
-        ];
+        let queued: PendingSale[];
+        try {
+          queued = await pendingSalesTransaction(offlineScope, rows => [
+            ...rows, { id: clientReference, branchId: selectedBranchId(), createdAt: new Date().toISOString(), total, attempts: 0, payload },
+          ]);
+        } catch {
+          toast(lang === "sw" ? "Mauzo hayakuhifadhiwa kwenye kifaa. Kagua historia kabla ya kurudia." : "Could not save locally. Check sales history before retrying.", "error");
+          return;
+        }
         const queuedEvent = {
           id: newLocalId(),
           at: new Date().toISOString(),
@@ -893,7 +867,6 @@ export default function SalesPage() {
           message: lang === "sw" ? "Sale saved locally until internet returns." : "Sale saved locally until internet returns.",
         };
         const nextHistory = [queuedEvent, ...readSyncHistory(offlineScope)];
-        writePendingSales(offlineScope, queued);
         writeSyncHistory(offlineScope, nextHistory);
         reportSyncEvent({ status: "QUEUED", total, message: queuedEvent.message, attempts: 0, localId: queued[queued.length - 1].id });
         setPendingSales(queued);

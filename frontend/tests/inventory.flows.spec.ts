@@ -883,3 +883,70 @@ test("compare supplier quotes before placing an order and invalidate changed qua
   await expect.poll(() => posted.length).toBe(1);
   expect(posted[0]).toEqual({ supplierId: "b", items: [{ productId: "rice", quantity: 2, unitPrice: 2250 }] });
 });
+
+test("staff request approval with quotes, owner reviews and converts once on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let staff = true;
+  let approved = false;
+  let decisions = 0;
+  const posted: { requestKey: string; offers: { total: number }[] }[] = [];
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: {
+      id: "owner", name: "Owner", role: "MERCHANT", language: "en", shop: { id: "shop", name: "Test" },
+    } } });
+    if (path.endsWith("/orders")) {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ json: { orders: [], isStaff: staff, approvalRequired: true } });
+    }
+    if (path.endsWith("/orders/requests")) {
+      if (route.request().method() === "POST") {
+        posted.push(route.request().postDataJSON());
+        return route.fulfill({ status: posted.length === 1 ? 409 : 201, json: posted.length === 1 ? { error: "Retry this" } : { id: "req" } });
+      }
+      return route.fulfill({ json: { requests: approved ? [] : [{
+        id: "req", submittedAt: "2026-12-12T08:00:00Z", status: "PENDING", staffName: "Buyer",
+        snapshot: { supplierId: "a", supplierName: "Alpha", totalAmount: 1300,
+          lines: [{ name: "Rice", unit: "kg", quantity: 1, productId: "rice", unitPrice: 1300 }],
+          quotes: [{ supplierId: "a", name: "Alpha", delivery: 300, total: 1600, unitPrices: [1300] }] },
+      }] } });
+    }
+    if (path.endsWith("/requests/req/decision")) {
+      expect(route.request().postDataJSON().status).toBe("APPROVED");
+      decisions++;
+      approved = true;
+      return route.fulfill({ json: { request: {} } });
+    }
+    if (path.endsWith("/suppliers")) return route.fulfill({ json: { suppliers: [{ id: "a", name: "Alpha" }] } });
+    if (path.endsWith("/suppliers/a")) return route.fulfill({ json: { supplier: { catalogProducts: [] } } });
+    if (path.endsWith("/products")) return route.fulfill({ json: { products: [{ id: "rice", name: "Rice", unit: "kg", currentStock: 2 }] } });
+    if (path.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/orders");
+  await page.getByRole("button", { name: "New Order" }).click();
+  await expect(page.getByRole("button", { name: "Request approval" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Place Order" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Rice/ }).click();
+  await page.getByText("Request and compare quotes").click();
+  await page.getByRole("combobox", { name: /Quote from/ }).selectOption("a");
+  await page.getByLabel("Price per kg").fill("1300");
+  await page.getByLabel("Delivery (TZS)").fill("300");
+  await page.getByRole("button", { name: "Use quote from Alpha" }).click();
+  await page.getByRole("button", { name: "Request approval" }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  await page.getByRole("button", { name: "Request approval" }).click();
+  await expect.poll(() => posted.length).toBe(2);
+  expect(posted[0].requestKey).toBeTruthy();
+  expect(posted[1]).toEqual(posted[0]);
+  expect(posted[1].offers[0].total).toBe(1600);
+  staff = false;
+  await page.reload();
+  await page.getByText("Purchase requests", { exact: true }).click();
+  await page.getByText(/Offers including delivery/).click();
+  await expect(page.getByText(/Alpha · TZS 1,600/)).toBeVisible();
+  await page.getByRole("button", { name: "Approve and create order" }).click();
+  await expect(page.getByText("No requests here.")).toBeVisible();
+  expect(decisions).toBe(1);
+});

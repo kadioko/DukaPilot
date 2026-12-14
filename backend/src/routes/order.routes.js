@@ -12,6 +12,11 @@ router.use(requireActiveSubscription);
 
 router.get("/", orderListValidation, ctrl.list);
 router.get("/match", orderMatchValidation, ctrl.matchByInvoice);
+const purchases = require("../controllers/purchaseRequest.controller");
+router.get("/requests", purchases.list);
+router.post("/requests", orderCreateValidation, purchases.submit);
+router.post("/requests/:id/decision", purchases.decide);
+router.patch("/approval-policy", purchases.policy);
 router.get("/:id", ctrl.get);
 router.post("/", orderCreateValidation, ctrl.create);
 router.patch("/:id", orderCreateValidation, ctrl.update);

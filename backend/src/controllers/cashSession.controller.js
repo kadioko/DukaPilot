@@ -309,12 +309,6 @@ async function decorateSessions(tx, sessions) {
   });
 }
 
-const collections = asyncHandler(async (req, res) => {
-  const { dailyCollections } = require("../services/dailyCollections.service");
-  res.set("Cache-Control", "private, no-store");
-  res.json(await dailyCollections(prisma, await getShopIdForUser(req.user), req.query.day));
-});
-
 const current = asyncHandler(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
   const actorId = cashSessionActorId(req.user);
@@ -489,4 +483,4 @@ const close = asyncHandler(async (req, res) => {
   res.json({ session: publicCashSession({ ...updated, summary }) });
 });
 
-module.exports = { collections, current, history, get, open, close, summarizeSession, cashSaleWhere };
+module.exports = { current, history, get, open, close, summarizeSession, cashSaleWhere };

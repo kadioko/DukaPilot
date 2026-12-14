@@ -26,12 +26,12 @@ function normalizeInvoiceNumber(value) {
   return invoiceNumber || null;
 }
 
-async function prepareOrder(shop, body) {
+async function prepareOrder(shop, body, db = prisma) {
   const supplierId = String(body.supplierId || "").trim();
   const items = Array.isArray(body.items) ? body.items : [];
   if (!supplierId || !items.length) throw Object.assign(new Error("supplierId and items are required"), { status: 400 });
 
-  const supplier = await findVisibleSupplier(prisma, supplierId, shop.id, { select: { id: true } });
+  const supplier = await findVisibleSupplier(db, supplierId, shop.id, { select: { id: true, name: true } });
   if (!supplier) throw Object.assign(new Error("Supplier not found"), { status: 404 });
 
   const normalizedItems = items.map((item) => ({
@@ -45,7 +45,7 @@ async function prepareOrder(shop, body) {
   const productIds = normalizedItems.map((item) => item.productId);
   if (new Set(productIds).size !== productIds.length) throw Object.assign(new Error("Each product can appear only once in an order"), { status: 400 });
 
-  const products = await prisma.product.findMany({ where: { id: { in: productIds }, shopId: shop.id, isActive: true } });
+  const products = await db.product.findMany({ where: { id: { in: productIds }, shopId: shop.id, isActive: true } });
   if (products.length !== productIds.length) throw Object.assign(new Error("One or more products not found in this shop"), { status: 400 });
   const productMap = Object.fromEntries(products.map((product) => [product.id, product]));
   let totalAmount = 0;
@@ -60,7 +60,11 @@ async function prepareOrder(shop, body) {
   });
   const invoiceNumber = normalizeInvoiceNumber(body.invoiceNumber);
   if (invoiceNumber && invoiceNumber.length > 120) throw Object.assign(new Error("Invoice number must be 120 characters or less"), { status: 400 });
-  return { supplierId, invoiceNumber, note: String(body.note || "").trim() || null, totalAmount, orderItemsData };
+  const lines = orderItemsData.map(item => {
+    const { name, unit } = productMap[item.productId];
+    return { ...item, name, unit };
+  });
+  return { supplierId, supplierName: supplier.name, invoiceNumber, note: String(body.note || "").trim() || null, totalAmount, orderItemsData, lines };
 }
 
 const matchByInvoice = asyncHandler(async (req, res) => {
@@ -97,6 +101,7 @@ const list = asyncHandler(async (req, res) => {
   const [orders, total] = await Promise.all([prisma.order.findMany({
     where,
     include: {
+      purchaseRequest: { select: { id: true } },
       supplier: { select: { id: true, name: true, phone: true } },
       items: {
         include: { product: { select: { id: true, name: true, unit: true } } },
@@ -107,11 +112,12 @@ const list = asyncHandler(async (req, res) => {
     take: limit,
   }), prisma.order.count({ where })]);
 
-  res.json({ orders, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } });
+  res.json({ orders, approvalRequired: shop.requirePurchaseApproval === true, isStaff: Boolean(req.user.staffId), pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } });
 });
 
 const create = asyncHandler(async (req, res) => {
   const shop = await getShop(req.user);
+  if (req.user.staffId && shop.requirePurchaseApproval) return res.status(403).json({ error: "Submit a purchase request for owner approval." });
   let prepared;
   try {
     prepared = await prepareOrder(shop, req.body);
@@ -208,6 +214,7 @@ const confirmDelivery = asyncHandler(async (req, res) => {
 
 const update = asyncHandler(async (req, res) => {
   const shop = await getShop(req.user);
+  if (req.user.staffId && shop.requirePurchaseApproval) return res.status(403).json({ error: "Submit a purchase request for owner approval." });
   let prepared;
   try {
     prepared = await prepareOrder(shop, req.body);
@@ -219,7 +226,8 @@ const update = asyncHandler(async (req, res) => {
   try {
     result = await prisma.$transaction(async (tx) => {
       await tx.$queryRawUnsafe('SELECT "id" FROM "orders" WHERE "id" = $1 AND "shopId" = $2 FOR UPDATE', req.params.id, shop.id);
-      const existing = await tx.order.findFirst({ where: { id: req.params.id, shopId: shop.id }, select: { id: true, status: true } });
+      const existing = await tx.order.findFirst({ where: { id: req.params.id, shopId: shop.id }, select: { id: true, status: true, purchaseRequest: { select: { id: true } } } });
+      if (existing?.purchaseRequest) throw Object.assign(new Error("Keep the approved terms. Cancel and submit a new request to make changes."), { status: 409 });
       if (!existing) return { notFound: true };
       if (existing.status !== "PENDING") return { conflictStatus: existing.status };
       const order = await tx.order.update({
@@ -287,9 +295,11 @@ const updateTrackingStatus = asyncHandler(async (req, res) => {
 
 const remove = asyncHandler(async (req, res) => {
   const shop = await getShop(req.user);
+  if (req.user.staffId && shop.requirePurchaseApproval) return res.status(403).json({ error: "Submit a purchase request for owner approval." });
   const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRawUnsafe('SELECT "id" FROM "orders" WHERE "id" = $1 AND "shopId" = $2 FOR UPDATE', req.params.id, shop.id);
-    const existing = await tx.order.findFirst({ where: { id: req.params.id, shopId: shop.id }, select: { id: true, status: true } });
+    const existing = await tx.order.findFirst({ where: { id: req.params.id, shopId: shop.id }, select: { id: true, status: true, purchaseRequest: { select: { id: true } } } });
+    if (existing?.purchaseRequest) throw Object.assign(new Error("Keep the approved terms. Cancel and submit a new request to make changes."), { status: 409 });
     if (!existing) return { notFound: true };
     if (!["PENDING", "CANCELLED"].includes(existing.status)) return { conflictStatus: existing.status };
     const receiptCount = await tx.stockReceipt.count({ where: { sourceOrderId: existing.id, shopId: shop.id } });
@@ -307,6 +317,7 @@ const remove = asyncHandler(async (req, res) => {
 // One-tap reorder based on previous order
 const reorder = asyncHandler(async (req, res) => {
   const shop = await getShop(req.user);
+  if (req.user.staffId && shop.requirePurchaseApproval) return res.status(403).json({ error: "Submit a purchase request for owner approval." });
   const previousOrder = await prisma.order.findFirst({
     where: { id: req.params.id, shopId: shop.id },
     include: { items: true },
@@ -346,4 +357,4 @@ const reorder = asyncHandler(async (req, res) => {
   res.status(201).json({ order: newOrder, whatsappMessage });
 });
 
-module.exports = { list, create, update, remove, get, cancel, confirmDelivery, reorder, matchByInvoice, updateInvoiceNumber, updateTrackingStatus };
+module.exports = { prepareOrder, list, create, update, remove, get, cancel, confirmDelivery, reorder, matchByInvoice, updateInvoiceNumber, updateTrackingStatus };

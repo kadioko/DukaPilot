@@ -178,6 +178,7 @@ app.use("/api/barcodes", barcodeRoutes);
 app.use("/api/labels", labelPrintRoutes);
 app.use("/api/stock-counts", stockCountRoutes);
 app.use("/api/cash-sessions", cashSessionRoutes);
+app.use("/api/journal", require("./routes/journal.routes"));
 app.use("/api/cash-holding", cashHoldingRoutes);
 app.use("/api/stock-receipts", stockReceiptRoutes);
 app.use("/api/supplier-payables", supplierPayableRoutes);

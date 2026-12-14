@@ -265,6 +265,11 @@ model Shop {
   saleReturns                    SaleReturn[]
   saleReturnReversals            SaleReturnReversal[]
   orders                         Order[]
+  requirePurchaseApproval        Boolean                        @default(false)
+  purchaseRequests               PurchaseRequest[]
+  collectionReviews              CollectionReview[]
+  journalEntries                 JournalEntry[]
+  journalClosedThrough           DateTime?                       @db.Date
   customerOrders                 CustomerOrder[]
   debts                          Debt[]
   expenses                       Expense[]
@@ -1590,7 +1595,71 @@ model SaleReturnItemReversal {
   @@map("sale_return_item_reversals")
 }
 
+// A single amount with two distinct accounts makes each journal pair balance by construction.
+model JournalEntry {
+  id            String        @id @default(cuid())
+  shopId        String
+  shop          Shop          @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  day           DateTime      @db.Date
+  debit         String
+  credit        String
+  amount        Int
+  memo          String
+  requestKey    String
+  recordedBy    String
+  createdAt     DateTime      @default(now())
+  reversalOfId  String?       @unique
+  reversalOf    JournalEntry? @relation("JournalReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversal      JournalEntry? @relation("JournalReversal")
+
+  @@unique([shopId, requestKey])
+  @@index([shopId, day, createdAt])
+  @@map("journal_entries")
+}
+
+model PurchaseRequest {
+  id           String    @id @default(cuid())
+  shopId       String
+  shop         Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  requestKey   String
+  fingerprint  String
+  submittedBy  String
+  staffName    String
+  submittedAt  DateTime  @default(now())
+  snapshot     Json
+  status       String    @default("PENDING")
+  decidedBy    String?
+  decidedAt    DateTime?
+  reason       String?
+  orderId      String?   @unique
+  order        Order?    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([shopId, requestKey])
+  @@index([shopId, status, submittedAt])
+  @@map("purchase_requests")
+}
+
+model CollectionReview {
+  id          String    @id @default(cuid())
+  shopId      String
+  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  day         DateTime  @db.Date
+  requestKey  String
+  fingerprint String
+  recordedBy  String
+  recordedAt  DateTime  @default(now())
+  snapshot    Json
+  note        String
+  approvedBy  String?
+  approvedAt  DateTime?
+
+  @@unique([shopId, requestKey])
+  @@index([shopId, day, recordedAt])
+  @@map("collection_reviews")
+}
+
 model Order {
+  purchaseRequest PurchaseRequest?
   id            String         @id @default(cuid())
   status        OrderStatus    @default(PENDING)
   invoiceNumber String?

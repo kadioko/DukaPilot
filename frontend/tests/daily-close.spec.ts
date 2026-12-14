@@ -272,3 +272,93 @@ test("branch collections compare statement amounts separately from drawer cash",
   await page.getByLabel("Collections date").fill("2025-01-01");
   await expect(page.getByText("Matched", { exact: true })).toHaveCount(0);
 });
+
+test("saved collection comparisons require a variance explanation and show independent sign-off", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let saved = false;
+  let approved = false;
+  const method = { method: "BANK", net: 5000, count: 1, missing: 0, duplicates: 0 };
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", name: "Owner", role: "MERCHANT", language: "en", shop: { id: "shop", name: "Test" } } } });
+    if (path.endsWith("/cash-sessions/current")) return route.fulfill({ json: { session: null, sessions: [], canManageAllSessions: true, canViewCollections: true } });
+    if (path.endsWith("/cash-sessions/history")) return route.fulfill({ json: { sessions: [], pagination: { page: 1, totalPages: 1 } } });
+    if (path.endsWith("/collections/saved/approve")) {
+      approved = true;
+      return route.fulfill({ json: { id: "saved" } });
+    }
+    if (path.endsWith("/cash-sessions/collections")) {
+      if (route.request().method() === "POST") {
+        expect(route.request().postDataJSON()).toMatchObject({ actual: { BANK: 4500 }, note: "Pending bank entry", revision: "token" });
+        saved = true;
+        return route.fulfill({ json: { id: "saved" } });
+      }
+      return route.fulfill({ json: { day: url.searchParams.get("day"), revision: "token", methods: [method],
+        reviews: saved ? [{ id: "saved", recordedAt: "2026-12-12T08:00:00Z", approvedAt: approved ? "2026-12-12T10:00:00Z" : null,
+          canApprove: !approved, note: "Pending bank entry", methods: [{ ...method, actual: 4500, difference: -500 }] }] : [],
+      } });
+    }
+    if (path.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], unreadCount: 0 } });
+  });
+  await page.goto("/daily-close");
+  await page.getByText("Compare branch collections").click();
+  await page.getByRole("button", { name: "Load collections" }).click();
+  await page.getByLabel(/Bank.*Actual/).fill("4500");
+  const save = page.getByRole("button", { name: "Save comparison" });
+  await expect(save).toBeDisabled();
+  await page.getByLabel("Explanation of differences").fill("Pending bank entry");
+  await save.click();
+  await page.getByText(/· Recorded/).click();
+  await expect(page.getByText("Pending bank entry", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Sign off comparison" }).click();
+  await expect(page.getByText(/· Signed off/)).toBeVisible();
+});
+
+test("owner posts a balanced journal entry, reviews the reports and reverses it on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const writes: { amount?: number; debit?: string; credit?: string; requestKey: string; day: string; reversalOfId?: string }[] = [];
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT", language: "en", name: "Owner", shop: { id: "shop", name: "Test Shop" } } } });
+    if (path.endsWith("/journal")) {
+      if (route.request().method() === "POST") {
+        writes.push(route.request().postDataJSON());
+        return route.fulfill({ status: 201, json: { entry: { id: "j1" } } });
+      }
+      const balance = writes.length === 1 ? 3000 : 0;
+      const day = url.searchParams.get("day");
+      return route.fulfill({ json: {
+        accounts: [{ code: "CASH", type: "ASSET", debitBalance: balance, creditBalance: 0 },
+          { code: "CAPITAL", type: "EQUITY", debitBalance: 0, creditBalance: balance }],
+        day, assets: balance, liabilities: 0, equity: balance, profit: 0, debitTotal: balance, creditTotal: balance,
+        entries: writes.length ? [{ id: "j1", day, debit: "CASH", credit: "CAPITAL", amount: 3000,
+          memo: "Opening cash", reversal: writes.length > 1 ? { day } : null }] : [], more: false,
+      } });
+    }
+    if (path.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/daily-close/books");
+  await expect(page.getByRole("heading", { name: "Accounting books" })).toBeVisible();
+  await page.getByText("New journal entry").click();
+  await page.getByLabel("Debit account").selectOption("CASH");
+  await page.getByLabel("Credit account").selectOption("CASH");
+  await page.getByLabel("Amount (TZS)").fill("3000");
+  await page.getByLabel("Memo").fill("Opening cash");
+  const post = page.getByRole("button", { name: /Post entry/ });
+  await expect(post).toBeDisabled();
+  await page.getByLabel("Credit account").selectOption("CAPITAL");
+  await post.click();
+  await expect(page.getByRole("table").getByText("TZS 3,000", { exact: true })).toHaveCount(4);
+  expect(writes[0]).toMatchObject({ debit: "CASH", credit: "CAPITAL", amount: 3000 });
+  expect(writes[0].requestKey).toBeTruthy();
+  page.once("dialog", dialog => dialog.accept("Correct opening amount"));
+  await page.getByRole("button", { name: /Reverse on/ }).click();
+  await expect(page.getByText(/Reversed ·/)).toBeVisible();
+  expect(writes[1].reversalOfId).toBe("j1");
+  expect(writes[1].requestKey).not.toEqual(writes[0].requestKey);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

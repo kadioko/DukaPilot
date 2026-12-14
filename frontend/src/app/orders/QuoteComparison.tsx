@@ -10,7 +10,7 @@ type Props = {
   sw: boolean;
   suppliers: { id: string; name: string }[];
   lines: { productId: string; name: string; quantity: number; unit: string }[];
-  onChoose: (selection: Selection | null) => void;
+  onChoose: (selection: Selection | null, offers?: Selection[]) => void;
 };
 
 const inputClass = "mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900";
@@ -76,7 +76,7 @@ export default function QuoteComparison({ sw, suppliers, lines, onChoose }: Prop
             <div className="min-w-0 break-words"><p>{supplier.name}</p><strong>{formatTZS(selection.total)}</strong></div>
             <button type="button" className="rounded-lg border border-brand-300 px-3 font-semibold text-brand-800"
               aria-label={(sw ? "Tumia bei ya " : "Use quote from ") + supplier.name}
-              onClick={() => onChoose(selection)}>{sw ? "Tumia bei" : "Use quote"}</button>
+              onClick={() => onChoose(selection, ranked.map(row => row.selection))}>{sw ? "Tumia bei" : "Use quote"}</button>
           </div>)}
         </div>}
       </div>

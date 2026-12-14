@@ -123,3 +123,140 @@ test("a demo wallet cannot initiate real operations and held transfers stay visi
     assert.equal(response, 409);
   } finally { provider.request = oldRequest; }
 });
+
+async function invoke(handler, user, body = {}, id, query = {}) {
+  const res = { code: 200, set() {}, status(code) { this.code = code; return this; }, json(data) { this.data = data; } };
+  await handler({ user, body, params: { id }, query }, res, error => {
+    if (!error.status) throw error;
+    res.code = error.status;
+    res.data = error.message;
+  });
+  return res;
+}
+
+test("branch approval protects the selected quote, limits visibility and converts once under concurrent approval", async () => {
+  const ctrl = require("../src/controllers/purchaseRequest.controller");
+  const orders = require("../src/controllers/order.controller");
+  const shop = await db.shop.create({ data: { user: { create: { name: "Owner", phone: randomUUID(), pin: "test" } },
+    name: "Purchases", location: "TZ", referralCode: randomUUID() } });
+  const shopId = shop.id;
+  const owner = { userId: shop.userId, resolvedShopId: shopId };
+  const branch = await db.shop.create({ data: { parentShopId: shopId, name: "Other", location: "TZ", referralCode: randomUUID() } });
+  const other = { ...owner, resolvedShopId: branch.id };
+  const staff = await db.staffMember.create({ data: { shopId, name: "Buyer" } });
+  const buyer = { ...owner, staffId: staff.id };
+  const supplier = await db.supplier.create({ data: { createdByShopId: shopId, name: "A", phone: randomUUID() } });
+  const privateSupplier = await db.supplier.create({ data: { createdByShopId: branch.id, name: "B", phone: randomUUID() } });
+  const product = await db.product.create({ data: { name: "Rice", shopId, buyingPrice: 1200, sellingPrice: 1500 } });
+  const offer = { supplierId: supplier.id, delivery: 500, prices: { [product.id]: 1100 } };
+  const body = { requestKey: randomUUID(), supplierId: supplier.id, offers: [offer],
+    items: [{ productId: product.id, quantity: 2, unitPrice: 1100 }] };
+  assert.equal((await invoke(ctrl.policy, buyer, { enabled: true })).code, 403);
+  assert.equal((await invoke(ctrl.policy, owner, { enabled: true })).code, 200);
+  for (const operation of [orders.create, orders.update, orders.reorder, orders.remove]) {
+    assert.equal((await invoke(operation, buyer, body)).code, 403);
+  }
+  assert.equal((await invoke(ctrl.submit, buyer, { ...body, offers: [offer, { ...offer, supplierId: privateSupplier.id }] })).code, 404);
+  assert.equal((await invoke(ctrl.submit, buyer, { ...body, offers: [{ ...offer, prices: { [product.id]: 1 } }] })).code, 400);
+  const submitted = await invoke(ctrl.submit, buyer, body);
+  assert.equal(submitted.code, 201);
+  const { id } = submitted.data;
+  assert.equal((await invoke(ctrl.submit, buyer, body)).data.id, id);
+  assert.equal((await invoke(ctrl.submit, buyer, { ...body, note: "changed" })).code, 409);
+  assert.equal((await invoke(ctrl.list, other)).data.requests.length, 0);
+  assert.equal((await invoke(ctrl.list, owner)).data.requests[0].snapshot.quotes[0].total, 2700);
+  const decision = { status: "APPROVED" };
+  assert.equal((await invoke(ctrl.decide, buyer, decision, id)).code, 403);
+  assert.equal((await invoke(ctrl.decide, other, decision, id)).code, 404);
+  assert.equal(await db.order.count({ where: { shopId } }), 0);
+  const [a, b] = await Promise.all([invoke(ctrl.decide, owner, decision, id), invoke(ctrl.decide, owner, decision, id)]);
+  assert.equal(a.data.request.orderId, b.data.request.orderId);
+  const made = await db.order.findMany({ where: { shopId } });
+  assert.equal(made.length, 1);
+  assert.equal(made[0].totalAmount, 2200);
+  assert.equal((await invoke(orders.update, owner, body, made[0].id)).code, 409);
+  assert.equal((await invoke(orders.remove, owner, {}, made[0].id)).code, 409);
+  assert.equal((await invoke(ctrl.decide, owner, { status: "REJECTED", reason: "late" }, id)).code, 409);
+  const second = await invoke(ctrl.submit, buyer, { ...body, requestKey: randomUUID() });
+  assert.equal((await invoke(ctrl.decide, owner, { status: "REJECTED" }, second.data.id)).code, 400);
+  assert.equal((await invoke(ctrl.decide, owner, { status: "REJECTED", reason: "Over budget" }, second.data.id)).code, 200);
+  assert.equal((await invoke(ctrl.list, buyer, {}, null, { history: "true" })).data.requests.length, 2);
+  assert.equal(await db.order.count({ where: { shopId } }), 1);
+});
+
+test("collection snapshots preserve variances and require independent sign-off on the latest unchanged revision", async () => {
+  const ctrl = require("../src/controllers/collectionReview.controller");
+  const shop = await db.shop.create({ data: { user: { create: { name: "Owner", phone: randomUUID(), pin: "test" } },
+    name: "Closing", location: "TZ", referralCode: randomUUID() } });
+  const owner = { userId: shop.userId, resolvedShopId: shop.id };
+  const manager = { ...owner, staffId: randomUUID() };
+  const day = "2025-10-04";
+  const load = async () => (await invoke(ctrl.list, owner, {}, null, { day })).data;
+  const initial = await load();
+  const actual = Object.fromEntries(initial.methods.map(m => [m.method, m.net]));
+  actual.BANK = 200;
+  const input = { day, actual, requestKey: randomUUID(), revision: initial.revision };
+  assert.equal((await invoke(ctrl.save, manager, input)).code, 400);
+  input.note = "Pending transfer";
+  const saved = await invoke(ctrl.save, manager, input);
+  assert.equal(saved.code, 201);
+  const { id } = saved.data;
+  assert.equal((await invoke(ctrl.save, manager, input)).data.id, id);
+  assert.equal((await invoke(ctrl.save, manager, { ...input, note: "Changed" })).code, 409);
+  assert.equal((await invoke(ctrl.approve, manager, {}, id)).code, 403);
+  assert.equal((await invoke(ctrl.approve, { ...owner, resolvedShopId: randomUUID() }, {}, id)).code, 404);
+  await db.sale.create({ data: { shopId: shop.id, totalAmount: 200, paymentMethod: "BANK", createdAt: new Date(day + "T08:00:00Z") } });
+  assert.equal((await invoke(ctrl.approve, owner, {}, id)).code, 409);
+  assert.equal((await invoke(ctrl.save, manager, { ...input, requestKey: randomUUID() })).code, 409);
+  const current = await load();
+  assert.equal(current.reviews[0].stale, true);
+  assert.equal(current.reviews[0].methods.find(m => m.method === "BANK").difference, 200);
+  const second = await invoke(ctrl.save, manager, { ...input, revision: current.revision, requestKey: randomUUID(), note: "" });
+  assert.equal((await invoke(ctrl.approve, owner, {}, second.data.id)).code, 200);
+  assert.equal((await invoke(ctrl.approve, owner, {}, second.data.id)).code, 200);
+  assert.ok((await load()).reviews[0].approvedAt);
+});
+
+test("manual journal balances by branch, locks dates and preserves reversal history", async () => {
+  const journal = require("../src/controllers/journal.controller");
+  const shop = await db.shop.create({ data: { user: { create: { name: "Owner", phone: randomUUID(), pin: "test" } },
+    name: "Ledger", location: "TZ", referralCode: randomUUID() } });
+  const otherShop = await db.shop.create({ data: { parentShopId: shop.id, name: "Other", location: "TZ", referralCode: randomUUID() } });
+  const owner = { userId: shop.userId, resolvedShopId: shop.id };
+  const other = { ...owner, resolvedShopId: otherShop.id };
+  const staff = { ...owner, staffId: randomUUID() };
+  const day = "2025-10-08";
+  const report = async (user, query = { day }) => (await invoke(journal.report, user, {}, null, query)).data;
+  const opening = { requestKey: randomUUID(), day, memo: "Opening cash", debit: "CASH", credit: "CAPITAL", amount: 5000 };
+  assert.equal((await invoke(journal.report, staff)).code, 403);
+  assert.equal((await invoke(journal.post, staff, opening)).code, 403);
+  assert.equal((await invoke(journal.close, staff, { day, confirm: true })).code, 403);
+  for (const invalid of [{ amount: -1 }, { amount: 0.5 }, { debit: "CAPITAL" }, { credit: "BAD" }, { memo: "" }]) {
+    assert.equal((await invoke(journal.post, owner, { ...opening, ...invalid })).code, 400);
+  }
+  const first = await invoke(journal.post, owner, opening);
+  assert.equal(first.code, 201);
+  assert.equal((await invoke(journal.post, owner, opening)).data.entry.id, first.data.entry.id);
+  assert.equal((await invoke(journal.post, owner, { ...opening, amount: 4000 })).code, 409);
+  const add = (debit, credit, amount) => invoke(journal.post, owner, { ...opening, debit, credit, amount, requestKey: randomUUID() });
+  await add("BANK", "LOANS", 3000);
+  await add("CASH", "SALES", 1000);
+  const cost = await add("EXPENSES", "CASH", 500);
+  const totals = await report(owner);
+  assert.equal(totals.assets, 8500);
+  assert.equal(totals.liabilities, 3000);
+  assert.equal(totals.equity, 5500);
+  assert.equal(totals.profit, 500);
+  assert.equal(totals.debitTotal, totals.creditTotal);
+  assert.equal((await report(other)).entries.length, 0);
+  assert.equal((await report(owner, { day, account: "BANK" })).entries.length, 1);
+  assert.equal((await invoke(journal.close, owner, { day, confirm: true })).code, 200);
+  assert.equal((await add("CASH", "SALES", 500)).code, 409);
+  const correction = { day: "2025-10-09", memo: "Cost corrected", reversalOfId: cost.data.entry.id, requestKey: randomUUID() };
+  assert.equal((await invoke(journal.post, other, correction)).code, 404);
+  const results = await Promise.all([invoke(journal.post, owner, correction), invoke(journal.post, owner, { ...correction, requestKey: randomUUID() })]);
+  assert.deepEqual(results.map(result => result.code).sort(), [201, 409]);
+  assert.equal((await report(owner)).profit, 500);
+  assert.equal((await report(owner, { day: correction.day })).profit, 1000);
+  assert.equal((await report(owner, { day: correction.day })).entries.length, 5);
+});

@@ -13,8 +13,8 @@ const REQUEST_TIMEOUT_MS = 20000;
 const API_DIAGNOSTIC_DEDUP_MS = 60_000;
 export const BRANCH_KEY = "dukapilot_selected_branch";
 export function selectedBranchId() { return typeof window === "undefined" ? "" : sessionStorage.getItem(BRANCH_KEY) || ""; }
-export function switchBranch(id: string) {
-  if (hasPendingOfflineSales()) throw new Error("Sync or resolve pending offline sales before switching branches.");
+export async function switchBranch(id: string) {
+  if (await hasPendingOfflineSales()) throw new Error("Sync or resolve pending offline sales before switching branches.");
   if (hasPendingOfflineCropOperations()) throw new Error("Sync or resolve pending crop records before switching branches.");
   clearPendingCashSessionOpen();
   sessionStorage.setItem(BRANCH_KEY, id);
