@@ -31,7 +31,7 @@ jobs:
       - run: npm run monitor:prod
       - name: Open monitoring alert issue
         if: failure()
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const title = "Production monitor failure";
