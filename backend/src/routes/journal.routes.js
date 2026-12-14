@@ -7,4 +7,5 @@ router.use(authenticate, requireRole("MERCHANT", "ADMIN"), requireActiveSubscrip
 router.get("/", journal.report);
 router.post("/", journal.post);
 router.post("/close", journal.close);
+router.post("/enable", journal.enable);
 module.exports = router;

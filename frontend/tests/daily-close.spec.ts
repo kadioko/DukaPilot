@@ -318,11 +318,16 @@ test("saved collection comparisons require a variance explanation and show indep
 
 test("owner posts a balanced journal entry, reviews the reports and reverses it on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  let enabled = false;
   const writes: { amount?: number; debit?: string; credit?: string; requestKey: string; day: string; reversalOfId?: string }[] = [];
   await page.route("**/*api/**", async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT", language: "en", name: "Owner", shop: { id: "shop", name: "Test Shop" } } } });
+    if (path.endsWith("/journal/enable")) {
+      enabled = route.request().postDataJSON().confirm && route.request().postDataJSON().shopId === "shop";
+      return route.fulfill({ json: {} });
+    }
     if (path.endsWith("/journal")) {
       if (route.request().method() === "POST") {
         writes.push(route.request().postDataJSON());
@@ -331,10 +336,11 @@ test("owner posts a balanced journal entry, reviews the reports and reverses it 
       const balance = writes.length === 1 ? 3000 : 0;
       const day = url.searchParams.get("day");
       return route.fulfill({ json: {
+        shopId: "shop", automaticBooksFrom: enabled ? "2026-12-14T09:00:00Z" : null,
         accounts: [{ code: "CASH", type: "ASSET", debitBalance: balance, creditBalance: 0 },
           { code: "CAPITAL", type: "EQUITY", debitBalance: 0, creditBalance: balance }],
         day, assets: balance, liabilities: 0, equity: balance, profit: 0, debitTotal: balance, creditTotal: balance,
-        entries: writes.length ? [{ id: "j1", day, debit: "CASH", credit: "CAPITAL", amount: 3000,
+        entries: enabled ? [{ id: "a", day, sourceType: "Sale", sourceId: "sale-1", debit: "CASH", credit: "SALES", amount: 500, memo: "Sale" }] : writes.length ? [{ id: "j1", day, debit: "CASH", credit: "CAPITAL", amount: 3000,
           memo: "Opening cash", reversal: writes.length > 1 ? { day } : null }] : [], more: false,
       } });
     }
@@ -360,5 +366,11 @@ test("owner posts a balanced journal entry, reviews the reports and reverses it 
   await expect(page.getByText(/Reversed ·/)).toBeVisible();
   expect(writes[1].reversalOfId).toBe("j1");
   expect(writes[1].requestKey).not.toEqual(writes[0].requestKey);
+  await page.getByText("Set up automatic posting").click();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Enable for this branch" }).click();
+  await expect(page.getByText(/Automatic posting since/)).toBeVisible();
+  await expect(page.getByText(/Correct at the original transaction.*sale-1/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Reverse on/ })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

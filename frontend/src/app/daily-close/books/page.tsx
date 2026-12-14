@@ -9,13 +9,14 @@ import { useLang } from "@/lib/i18n";
 
 type Account = { code: string; type: string; debitBalance: number; creditBalance: number };
 type Entry = { id: string; day: string; debit: string; credit: string; memo: string; amount: number;
-  reversalOfId?: string; reversal?: { day: string } };
-type Books = { accounts: Account[]; entries: Entry[]; assets: number; liabilities: number; equity: number;
+  sourceType?: string; sourceId?: string; reversalOfId?: string; reversal?: { day: string } };
+type Books = { shopId: string; automaticBooksFrom?: string; accounts: Account[]; entries: Entry[]; assets: number; liabilities: number; equity: number;
   profit: number; debitTotal: number; creditTotal: number; more: boolean; closedThrough?: string };
 const names: Record<string, [string, string]> = {
   CASH: ["Cash", "Taslimu"], BANK: ["Bank", "Benki"], MOBILE: ["Mobile money", "Pesa za simu"],
   RECEIVABLES: ["Receivables", "Madeni ya wateja"], INVENTORY: ["Inventory", "Bidhaa"],
   EQUIPMENT: ["Equipment", "Vifaa"], PAYABLES: ["Supplier payables", "Madeni ya wasambazaji"],
+  DEPOSITS: ["Customer deposits", "Malipo ya awali ya wateja"],
   LOANS: ["Loans", "Mikopo"], TAX_DUE: ["Tax payable", "Kodi inayodaiwa"], CAPITAL: ["Owner capital", "Mtaji"],
   DRAWINGS: ["Owner drawings", "Fedha alizochukua mmiliki"], RETAINED: ["Retained earnings", "Faida iliyobaki"],
   SALES: ["Sales", "Mauzo"], OTHER_INCOME: ["Other income", "Mapato mengine"],
@@ -60,7 +61,10 @@ export default function BooksPage() {
     return () => { active = false; };
   }, [day, today, account, page, refresh, lang, sw]);
 
-  async function submit(mode: "post" | "close" | "reverse", entry?: Entry) {
+  async function submit(mode: "post" | "close" | "reverse" | "enable", entry?: Entry) {
+    if (mode === "enable" && !window.confirm(sw
+      ? "Umehakiki salio la mwanzo na kusawazisha mauzo ya nje ya mtandao? Washa kwa tawi hili kuanzia sasa? Huwezi kuzima hapa."
+      : "Have you verified opening balances and synced offline sales? Start automatic posting for this branch now? You cannot turn it off here.")) return;
     if (!books || busy || closed) return;
     if (mode === "close" && !window.confirm(sw ? "Kufunga hadi " + day + " kutazuia mabadiliko kwa kudumu. Endelea?" :
       "Permanently lock journal entries through " + day + "? This cannot be undone.")) return;
@@ -70,7 +74,9 @@ export default function BooksPage() {
     setError("");
     setSuccess("");
     try {
-      if (mode === "close") {
+      if (mode === "enable") {
+        await api.post("/journal/enable", { confirm: true, shopId: books?.shopId }, lang);
+      } else if (mode === "close") {
         await api.post("/journal/close", { day, confirm: true }, lang);
       } else {
         const details = entry ? { day, reversalOfId: entry.id, memo: reason }
@@ -92,9 +98,23 @@ export default function BooksPage() {
   return <AppShell><main className="mx-auto max-w-4xl space-y-4 pb-24 text-sm text-gray-900">
     <Link href="/daily-close" className="font-semibold text-brand-800">← {sw ? "Funga siku" : "Daily Close"}</Link>
     <h1 className="text-2xl font-bold">{sw ? "Vitabu vya hesabu" : "Accounting books"}</h1>
-    <p className="rounded-xl bg-amber-50 p-3 text-amber-950">{sw
-      ? "Hapa kuna rekodi ulizoingiza mwenyewe kwa tawi hili tu. Mauzo, salio la awali na miamala ya pochi haviingii moja kwa moja."
-      : "These reports include only manual entries for this branch. Opening balances, POS sales and wallet activity are not imported."}</p>
+    {books && <section className="space-y-2 rounded-xl bg-amber-50 p-3 text-amber-950">
+      <h2 className="font-bold">{books.automaticBooksFrom
+        ? (sw ? "Uandikaji wa moja kwa moja tangu " : "Automatic posting since ") +
+          new Date(books.automaticBooksFrom).toLocaleString(sw ? "sw-TZ" : "en-GB", { timeZone: "Africa/Dar_es_Salaam" }) + " EAT"
+        : (sw ? "Rekodi za mkono pekee" : "Manual entries only")}</h2>
+      <p>{sw
+        ? "Ukianza, mauzo mapya, manunuzi ya stoo, matumizi na malipo ya madeni yataandikwa kwa tawi hili. Usiyaandike tena. Salio la mwanzo, historia na pochi haviingii moja kwa moja."
+        : "Once enabled, new sales, stock receipts, expenses and debt payments post for this branch. Do not enter them twice. Opening balances, past activity and wallet transfers stay manual."}</p>
+      {!books.automaticBooksFrom && books.shopId && <details>
+        <summary className="cursor-pointer font-semibold underline">{sw ? "Sanidi uandikaji" : "Set up automatic posting"}</summary>
+        <p className="my-2">{sw ? "Kagua fedha, stoo, madeni na malipo ya awali. Sawazisha vifaa vyote kwanza." :
+          "Check cash, bank, mobile money, inventory, receivables, supplier balances and customer deposits. Sync every device first."}</p>
+        <button className={action} disabled={busy} onClick={() => void submit("enable")}>
+          {sw ? "Washa kwa tawi hili" : "Enable for this branch"}
+        </button>
+      </details>}
+    </section>}
     <div className="flex flex-wrap items-end gap-3">
       <label>{sw ? "Tarehe ya taarifa na rekodi" : "Report and posting date"}
         <input type="date" className={input} value={day} max={today} disabled={busy}
@@ -146,7 +166,9 @@ export default function BooksPage() {
         {books.entries.map(row => <article key={row.id} className="mt-3 space-y-1 break-words border-t pt-3">
           <p>{row.day.slice(0, 10)} · <strong>{formatTZS(row.amount)}</strong> · {row.memo}</p>
           <p>{sw ? "Debiti" : "Debit"} {name(row.debit)} · {sw ? "Krediti" : "Credit"} {name(row.credit)}</p>
-          {row.reversalOfId ? <p>{sw ? "Imetengua" : "Reversal of"} #{row.reversalOfId.slice(-6)}</p>
+          {row.sourceType ? <p className="break-all text-xs text-gray-600">
+            {sw ? "Rekebisha kwenye muamala asili" : "Correct at the original transaction"} · {row.sourceId}
+          </p> : row.reversalOfId ? <p>{sw ? "Imetengua" : "Reversal of"} #{row.reversalOfId.slice(-6)}</p>
             : row.reversal ? <p>{sw ? "Imetenguliwa" : "Reversed"} · {row.reversal.day.slice(0, 10)}</p>
             : !closed && <button className="font-semibold text-brand-800 underline" disabled={busy} onClick={() => void submit("reverse", row)}>
               {sw ? "Tengua" : "Reverse on"} {day}</button>}

@@ -901,7 +901,7 @@ const convert = asyncHandler(async (req, res) => {
     if (outstanding > 0) {
       const debt = await tx.debt.create({ data: { customerName: quotation.customer.name, customerPhone: quotation.customer.phone, amount: quotation.totalAmount, amountPaid: quotation.amountPaid, status: quotation.amountPaid > 0 ? "PARTIAL" : "OPEN", dueDate: quotation.depositDueDate, note: `Quotation ${quotation.quotationNumber}`, saleId: sale.id, shopId } });
       for (const payment of quotation.payments) {
-        const debtPayment = await tx.debtPayment.create({ data: { debtId: debt.id, amount: payment.kind === "REFUND" ? -payment.amount : payment.amount, paymentMethod: payment.paymentMethod, paymentRef: payment.paymentRef, note: `Quotation ${payment.kind === "REFUND" ? "refund" : "payment"}: ${payment.note || payment.stage}`, recordedBy: payment.recordedById, cashSessionId: payment.cashSessionId || null } });
+        const debtPayment = await tx.debtPayment.create({ data: { debtId: debt.id, isDepositTransfer: true, amount: payment.kind === "REFUND" ? -payment.amount : payment.amount, paymentMethod: payment.paymentMethod, paymentRef: payment.paymentRef, note: `Quotation ${payment.kind === "REFUND" ? "refund" : "payment"}: ${payment.note || payment.stage}`, recordedBy: payment.recordedById, cashSessionId: payment.cashSessionId || null } });
         await tx.quotationPayment.update({ where: { id: payment.id }, data: { debtPaymentId: debtPayment.id } });
       }
     }

@@ -299,3 +299,119 @@ test("a verified billing report closes atomically, and a duplicate or stale repo
   const mine = (await invoke(getMyReports, owner)).data.reports;
   assert.equal(mine[0].user.shop.subscriptionPayments, undefined);
 });
+
+async function autoFixture() {
+  const journal = require("../src/controllers/journal.controller");
+  const shop = await db.shop.create({ data: { user: { create: { name: "Owner", phone: randomUUID(), pin: "test" } },
+    name: "Automatic", location: "TZ", referralCode: randomUUID() } });
+  const shopId = shop.id;
+  const owner = { userId: shop.userId, resolvedShopId: shopId };
+  const enable = () => invoke(journal.enable, owner, { confirm: true, shopId });
+  const report = async (query = {}) => (await invoke(journal.report, owner, {}, null, query)).data;
+  const net = async () => Object.fromEntries((await report()).accounts.map(a => [a.code, a.debit - a.credit]));
+  return { journal, owner, shopId, enable, report, net };
+}
+
+test("owner activation is branch-scoped and repeatable, sale and debt payments post once, void and returns preserve history", async () => {
+  const { journal, owner, shopId, enable, report, net } = await autoFixture();
+  const branch = await db.shop.create({ data: { parentShopId: shopId, name: "Child", location: "TZ", referralCode: randomUUID() } });
+  const before = await db.sale.create({ data: { shopId, totalAmount: 500 } });
+  assert.equal((await invoke(journal.enable, { ...owner, staffId: "staff" }, { confirm: true, shopId })).code, 403);
+  assert.equal((await invoke(journal.enable, owner, { confirm: true, shopId: branch.id })).code, 400);
+  assert.equal((await invoke(journal.enable, owner, { shopId })).code, 400);
+  const first = await enable();
+  assert.ok(first.data.automaticBooksFrom);
+  assert.deepEqual((await enable()).data, first.data);
+  await db.sale.update({ where: { id: before.id }, data: { status: "VOIDED" } });
+  await db.sale.create({ data: { shopId: branch.id, totalAmount: 500 } });
+  assert.equal(await db.journalEntry.count({ where: { shopId: branch.id } }), 0);
+  await assert.rejects(db.$transaction(async tx => {
+    await tx.sale.create({ data: { shopId, totalAmount: 999 } });
+    throw new Error("rollback");
+  }), /rollback/);
+  assert.equal((await report()).entries.length, 0);
+  const product = await db.product.create({ data: { shopId, name: "Bag", buyingPrice: 200, sellingPrice: 500 } });
+  const data = { shopId, totalAmount: 1000, items: { create: { quantity: 2, unitPrice: 500, buyingPrice: 200, totalPrice: 1000, productId: product.id } } };
+  const sale = await db.sale.create({ data });
+  const posted = await report();
+  assert.equal(posted.profit, 600);
+  assert.equal(posted.entries.length, 2);
+  assert.equal((await invoke(journal.post, owner, { requestKey: randomUUID(), day: posted.day, memo: "Test", reversalOfId: posted.entries[0].id })).code, 409);
+  await db.sale.update({ where: { id: sale.id }, data: { status: "VOIDED" } });
+  assert.equal((await report()).debitTotal, 0);
+  const credit = await db.sale.create({ data: { ...data, paymentMethod: "CREDIT" }, include: { items: true } });
+  const debt = await db.debt.create({ data: { shopId, saleId: credit.id, amount: 1000, customerPhone: "123" } });
+  await db.debtPayment.create({ data: { debtId: debt.id, amount: 700, paymentMethod: "MPESA" } });
+  assert.equal((await net()).RECEIVABLES, 300);
+  assert.equal((await report()).profit, 600);
+  const returned = await db.saleReturn.create({ data: { shopId, saleId: credit.id, totalAmount: 500,
+    debtReduction: 300, refundAmount: 200, refundMethod: "MPESA", requestKey: randomUUID(), requestHash: "hash",
+    reason: "test", items: { create: { saleItemId: credit.items[0].id, quantity: 1, restockQuantity: 1, buyingPrice: 200, unitPrice: 500, totalAmount: 500 } } } });
+  assert.equal((await net()).MOBILE, 500);
+  assert.equal((await net()).RECEIVABLES, 0);
+  assert.equal((await report()).profit, 300);
+  await db.saleReturnReversal.create({ data: { shopId, saleReturnId: returned.id, totalAmount: 500, reason: "test",
+    debtRestored: 300, refundRecoveredAmount: 200, recoveryMethod: "BANK", requestKey: randomUUID(), requestHash: "hash" } });
+  assert.equal((await net()).BANK, 200);
+  assert.equal((await net()).INVENTORY, -400);
+  assert.equal((await report()).profit, 600);
+});
+
+test("landed purchases, corrected partial payments and paid expenses balance across closed periods", async () => {
+  const { shopId, enable, report, net } = await autoFixture();
+  const old = await db.expense.create({ data: { shopId, title: "Before", amount: 150 } });
+  await enable();
+  await db.expense.delete({ where: { id: old.id } });
+  assert.equal((await report()).entries.length, 0);
+  const receipt = await db.stockReceipt.create({ data: { shopId, totalLandedCost: 2000, totalProductCost: 1800, paymentMethod: "MPESA", paidAtReceipt: 400 } });
+  await db.stockReceipt.update({ where: { id: receipt.id }, data: { totalLandedCost: 2100 } });
+  await db.stockReceiptPaymentCorrection.create({ data: { shopId, stockReceiptId: receipt.id, previousAmount: 400,
+    correctedAmount: 600, previousMethod: "MPESA", correctedMethod: "BANK", requestKey: randomUUID(), requestHash: "hash", note: "Bank" } });
+  const n = await net();
+  assert.equal(n.INVENTORY, 2100);
+  assert.equal(n.PAYABLES, -1500);
+  assert.equal(n.CASH, 0);
+  assert.equal(n.MOBILE, 0);
+  assert.equal(n.BANK, -600);
+  const date = new Date("2025-10-01T21:30:00Z");
+  await db.shop.update({ where: { id: shopId }, data: { automaticBooksFrom: new Date("2025-10-01") } });
+  const expense = await db.expense.create({ data: { shopId, title: "Fuel", spentAt: date, amount: 300 } });
+  const snapshot = () => report({ day: "2025-10-02" });
+  assert.equal((await snapshot()).profit, -300);
+  await db.shop.update({ where: { id: shopId }, data: { journalClosedThrough: new Date("2025-10-02") } });
+  await db.expense.update({ where: { id: expense.id }, data: { amount: 250, paymentMethod: "AIRTEL_MONEY" } });
+  await db.expense.update({ where: { id: expense.id }, data: { title: "Note" } });
+  assert.equal((await net()).MOBILE, -250);
+  assert.equal((await net()).CASH, 0);
+  assert.equal((await report({ day: "2025-10-03" })).profit, -250);
+  await db.expense.delete({ where: { id: expense.id } });
+  assert.equal((await snapshot()).profit, -300);
+  assert.equal((await report()).profit, 0);
+  assert.equal(await db.journalEntry.count({ where: { shopId, sourceId: expense.id } }), 4);
+});
+
+test("quote deposits move to converted sales without recording a second collection", async () => {
+  const { shopId, enable, net } = await autoFixture();
+  await enable();
+  const customer = await db.customer.create({ data: { shopId, name: "Customer" } });
+  for (const paid of [300, 1000]) {
+    const quote = await db.quotation.create({ data: { shopId, quotationNumber: randomUUID(), customerId: customer.id,
+      projectTitle: "Test", createdById: "owner", lastEditedById: "owner", totalAmount: 1000, taxAmount: 100, amountPaid: paid } });
+    await db.quotationPayment.create({ data: { quotationId: quote.id, amount: paid, paymentMethod: "BANK", recordedById: "owner" } });
+    assert.equal((await net()).DEPOSITS, -paid);
+    const sale = await db.sale.create({ data: { shopId, totalAmount: 1000, paymentMethod: paid < 1000 ? "CREDIT" : "BANK", quotationId: quote.id } });
+    if (paid < 1000) {
+      const debt = await db.debt.create({ data: { shopId, customerPhone: "123", amount: 1000, saleId: sale.id } });
+      await db.debtPayment.create({ data: { debtId: debt.id, amount: paid, paymentMethod: "BANK", isDepositTransfer: true } });
+      await db.quotationPayment.create({ data: { quotationId: quote.id, amount: 700, paymentMethod: "MPESA", recordedById: "owner" } });
+      await db.debtPayment.create({ data: { debtId: debt.id, amount: 700, paymentMethod: "MPESA" } });
+    }
+    assert.equal((await net()).DEPOSITS, 0);
+  }
+  const result = await net();
+  assert.equal(result.BANK, 1300);
+  assert.equal(result.MOBILE, 700);
+  assert.equal(result.SALES, -1800);
+  assert.equal(result.TAX_DUE, -200);
+  assert.equal(result.RECEIVABLES, 0);
+});

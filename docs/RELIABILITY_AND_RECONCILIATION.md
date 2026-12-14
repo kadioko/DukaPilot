@@ -35,12 +35,38 @@ In the admin wallet, check the latest outcome and the last automated completion.
 ## Branch controls and accounting books
 
 - Under Supplier Orders, owners can enable approval per branch. Staff need both stock and reporting access. When enabled, staff must submit requests for new supplier orders. The owner can approve and create a pending order or reject with a reason. Confirm the supplier, quantities, agreed prices, delivery and validity before approving. The request snapshot stays private. Only the approved order becomes visible to the supplier. The workflow does not gate standalone stock receipts.
-- Under Daily Close, the owner can open Accounting books. The report includes manual journal entries for that branch through the selected date. Verify opening balances before entering them. Each entry has one debit and one credit for the same amount. Reverse an incorrect posting with a reason. Reversals are new entries. Locking a completed day prevents postings through that date and cannot be undone in this screen. It does not close sales, receipts, or other operational records.
-- The balance sheet includes cumulative journal income less expenses in equity. These are standalone manual books. No sale, stock movement, subscription, wallet event or reconciliation difference is automatically posted. Reports are only as complete as the verified entries. Avoid entering an amount more than once.
+- The owner opens Accounting books under Daily Close. Each branch starts with manual entries. Each posting has one debit and one credit of the same amount. The balance sheet includes cumulative journal income less expenses in equity. Reverse incorrect manual entries with a reason. Reversals are new entries. Locking a completed day prevents changes to that journal period and cannot be undone on this screen. Operational records remain open.
 - Offline sales use IndexedDB per business, branch and actor. Scoped legacy entries are imported before sync. The original client reference is retained for retries. Make sure each device is synced before clearing browser storage or downgrading the client. An older client cannot read a new IndexedDB queue. Reconcile manually if a record is missing its client reference. Do not copy customer data between accounts.
+
+## Admin payment review
+
+The overview shows the newest four open or in-progress billing reports. Open reports shows billing history. Filter by Open or In Progress and search by business, phone or reference. A report is a merchant's claim. Check the actual receipt against payment history, including date, amount, method, business and full reference. An active subscription could relate to another transaction.
+
+- For a previously handled receipt, choose Resolve without renewal. No subscription or payment row changes.
+- For a separate verified payment, choose Review payment. Check the linked shop, plan, duration, amount, branch slots, payment method and reference. Record payment & resolve report saves the payment, access and resolution together. A reused reference leaves a separate report open for review.
+- If evidence is missing, mark contacted and ask for the receipt. Reject only a confirmed invalid report. Resolve each report separately. Never create a reference from a report number.
+
+## Automatic posting rollout
+
+Apply the migration before deploying the API. Prisma schema push alone does not install PostgreSQL triggers. In a test branch first, sync every device and reconcile opening cash, bank, mobile money, stock, outstanding customer and supplier balances, deposits and equity. Enter any missing opening balances manually. Enable once using the branch owner's Accounting books screen. Activation is per branch and cannot be switched off from the UI. No historical import runs.
+
+| Source | Debit | Credit |
+| --- | --- | --- |
+| Completed sale | Cash, bank, mobile money or receivables | Sales and any explicit quote tax due |
+| Stocked sale line | Cost of sales at recorded buying price | Inventory |
+| Quote advance | Payment account | Customer deposits |
+| Converted advance | Customer deposits | Receivables for partial settlement, or sales and tax for full settlement |
+| Received stock | Inventory at landed cost | Supplier payables |
+| Initial or later supplier payment | Supplier payables | Payment account |
+| Paid expense | Expenses | Payment account |
+| Customer debt collection | Payment account | Receivables |
+
+Postings share the source transaction and its retry controls. Correct automatic entries in the original workflow. Voids, refunds, supplier credits, verified expense changes and corrections append adjustments. A restocked return restores cost only for units actually returned to inventory. An expense awaiting date review posts after review. The journal uses East Africa dates. A backdated posting appears no earlier than activation or the first unlocked day, with its original date in the memo.
+
+Reconcile manually any pre-activation expense changes, old sale voids, standalone opening debt principal, non-receipt inventory adjustments, service costs, tax adjustments on returns, and wallet activity. Check new standalone debt payments against a recorded receivable. Record supplier credit adjustments for stock already sold in the appropriate expense account as needed. Do not post an order as a purchase before stock arrives.
 
 ## Next milestones
 
 1. Add quote expiry, independent supplier responses and a policy for approval of standalone stock purchases.
-2. Reconcile opening balances and agree on source mappings, reversals and duplicate prevention before automating journal entries.
+2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Add opening-balance assistance and exception reporting.
 3. Extend payment allocation across receipt pages. Validate production backup recovery and alert delivery separately from synthetic CI checks.
