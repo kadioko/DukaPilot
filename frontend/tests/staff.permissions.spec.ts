@@ -64,6 +64,7 @@ test("view-only staff presets are created without sell, stock-edit or finance ac
     await page.getByRole("combobox", { name: "Initial access" }).selectOption(preset);
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await expect.poll(() => created.length).toBe(preset === "stock" ? 1 : 2);
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("");
   }
   for (const entry of created) expect(entry).toMatchObject({ role: "CASHIER", canSell: false, canManageStock: false, canCorrectStock: false, canManageStaff: false, canViewReports: false, canRecordExpenses: false, canManageExpenseSchedules: false, canUseAssistant: false, canViewQuotations: false });
   expect(created[0]).toMatchObject({ canViewStock: true, canViewSalePrices: false });

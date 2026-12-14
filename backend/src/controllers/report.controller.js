@@ -95,7 +95,7 @@ const getAllReports = asyncHandler(async (req, res) => {
     take: pageSize,
     skip: (page - 1) * pageSize,
     include: {
-      user: { select: { id: true, name: true, phone: true, role: true, shop: { select: { id: true, name: true } } } },
+      user: { select: require("../lib/adminReportUser") },
     },
   });
 

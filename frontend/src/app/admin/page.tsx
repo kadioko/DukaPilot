@@ -167,7 +167,23 @@ interface Report {
   adminNotes?: string;
   resolvedAt?: string;
   createdAt: string;
-  user?: { id: string; name: string; phone: string; role: string; shop?: { id: string; name: string } | null } | null;
+  user?: { id: string; name: string; phone: string; role: string; shop?: {
+    id: string; name: string; plan?: string; subscriptionEndsAt?: string | null;
+    subscriptionPayments?: { amount: number; reference?: string | null; method: string; paidAt: string; sourceReportId?: string | null }[];
+  } | null } | null;
+}
+
+function BillingEvidence({ report }: { report: Report }) {
+  const shop = report.user?.shop;
+  if (!shop || report.type !== "BILLING") return null;
+  const payment = shop.subscriptionPayments?.[0];
+  return (
+    <div className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-950 break-words">
+      <p className="font-semibold">{shop.plan || "Plan unknown"}{shop.subscriptionEndsAt && ` · Expiry ${new Date(shop.subscriptionEndsAt).toLocaleDateString()}`}</p>
+      <p>{payment ? `Latest confirmed payment · TZS ${payment.amount.toLocaleString()} · ${payment.method} · ${new Date(payment.paidAt).toLocaleDateString()} · ${payment.reference || "No reference"}` : "No confirmed payment shown"}</p>
+      <p>{payment?.sourceReportId === report.id ? "Linked to this report. Do not renew again." : "Check the receipt and payment history before renewing. A paid plan alone does not confirm this report."}</p>
+    </div>
+  );
 }
 
 interface AdminReportsResponse {
@@ -1132,31 +1148,18 @@ export default function AdminPage() {
     }
   }
 
-  async function handleVerifyBillingReport(report: Report, plan: "BASIC" | "PRO") {
-    const shopId = report.user?.shop?.id;
-    if (!shopId) return;
-    setUpdatingReport(report.id);
-    try {
-      const referenceMatch = report.description.match(/Reference:\s*([^\n]+)/i);
-      await api.post(`/subscription/admin/${shopId}/payments`, {
-        plan,
-        months: 1,
-        amount: plan === "PRO" ? 35000 : 15000,
-        method: "MPESA",
-        reference: referenceMatch?.[1]?.trim() || `REPORT-${report.id.slice(-6)}`,
-        note: `Verified from billing report ${report.id}`,
-        sourceReportId: report.id,
-      });
-      await api.patch<{ report: Report }>(`/reports/admin/${report.id}`, {
-        status: "RESOLVED",
-        adminNotes: `Payment verified. Activated ${plan}.`,
-      });
-      await Promise.all([refreshReports(), refreshSubscriptions(), api.get<OperationsSummary>("/admin/operations-summary").then(setOperationsSummary)]);
-    } catch (err) {
-      setSectionErrors((previous) => ({ ...previous, reports: err instanceof Error ? err.message : "Could not verify billing report" }));
-    } finally {
-      setUpdatingReport(null);
-    }
+  function reviewPayment(report: Report) {
+    const search = report.user?.phone || report.user?.shop?.name || "";
+    setTab("subscriptions");
+    setSubFilter("ALL");
+    setSubscriptionSearch(search);
+    refreshSubscriptions({ page: 1, status: "ALL", search }).catch((error) =>
+      setSectionErrors((previous) => ({ ...previous, subscriptions: error instanceof Error ? error.message : "Could not load subscriptions" })));
+  }
+
+  function resolveReport(report: Report) {
+    if (report.type === "BILLING" && !window.confirm("Have you checked the receipt and payment history? This closes only the report. No payment will be added or subscription extended.")) return;
+    return handleUpdateReport(report.id, "RESOLVED");
   }
 
   async function handleUpdateSupplier(supplier: Supplier, patch: Partial<Pick<Supplier, "verificationStatus" | "adminNotes">>) {
@@ -1493,9 +1496,17 @@ export default function AdminPage() {
                 <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div>
                     <h2 className="text-sm font-semibold text-gray-900">Payment Review Queue</h2>
-                    <p className="text-xs text-gray-500">Billing reports waiting for admin confirmation and plan activation.</p>
+                    <p className="text-xs text-gray-500">Latest four unresolved billing reports. Check each receipt before adding a payment.</p>
                   </div>
-                  <button onClick={() => setTab("reports")} className="rounded-lg bg-purple-100 px-3 py-1.5 text-xs font-semibold text-purple-700 hover:bg-purple-200">
+                  <button onClick={() => {
+                    setTab("reports");
+                    setReportTypeFilter("BILLING");
+                    setReportFilter("ALL");
+                    setReportPriorityFilter("ALL");
+                    setReportSearch("");
+                    setReportSearchDraft("");
+                    refreshReports("ALL", 1, "", "BILLING", "ALL").catch(() => setSectionErrors((prev) => ({ ...prev, reports: "Could not load billing reports" })));
+                  }} className="rounded-lg bg-purple-100 px-3 py-1.5 text-xs font-semibold text-purple-700 hover:bg-purple-200">
                     Open reports
                   </button>
                 </div>
@@ -1513,20 +1524,15 @@ export default function AdminPage() {
                           </div>
                           <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-purple-700">{report.status}</span>
                         </div>
+                        <BillingEvidence report={report} />
                         <div className="mt-3 flex flex-wrap gap-1.5">
-                          <button
-                            onClick={() => handleVerifyBillingReport(report, "BASIC")}
-                            disabled={updatingReport === report.id || !report.user?.shop?.id}
-                            className="rounded bg-blue-100 px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-200 disabled:opacity-50"
-                          >
-                            Confirm Basic
+                          <button onClick={() => reviewPayment(report)} disabled={!report.user?.shop?.id || updatingReport === report.id}
+                            className="rounded bg-purple-100 px-2 py-1 text-xs font-semibold text-purple-700 disabled:opacity-50">
+                            Review payment
                           </button>
-                          <button
-                            onClick={() => handleVerifyBillingReport(report, "PRO")}
-                            disabled={updatingReport === report.id || !report.user?.shop?.id}
-                            className="rounded bg-purple-100 px-2 py-1 text-xs font-semibold text-purple-700 hover:bg-purple-200 disabled:opacity-50"
-                          >
-                            Confirm Pro
+                          <button onClick={() => resolveReport(report)} disabled={updatingReport === report.id}
+                            className="rounded bg-green-100 px-2 py-1 text-xs font-semibold text-green-700 disabled:opacity-50">
+                            Resolve without renewal
                           </button>
                           <button
                             onClick={() => handleUpdateReport(report.id, "IN_PROGRESS")}
@@ -2067,6 +2073,7 @@ export default function AdminPage() {
                         <p className="text-xs text-gray-400 mt-1">{new Date(report.createdAt).toLocaleString()}</p>
                       </div>
                     </div>
+                    <BillingEvidence report={report} />
                     {report.adminNotes && (
                       <div className="mb-3 p-2 bg-blue-50 rounded-lg">
                         <p className="text-xs text-blue-800"><strong>Note:</strong> {report.adminNotes}</p>
@@ -2084,29 +2091,17 @@ export default function AdminPage() {
                           </button>
                         )}
                         {report.type === "BILLING" && report.user?.shop?.id && (
-                          <>
-                            <button
-                              onClick={() => handleVerifyBillingReport(report, "BASIC")}
-                              disabled={updatingReport === report.id}
-                              className="px-3 py-1 bg-blue-100 text-blue-700 rounded text-xs font-medium hover:bg-blue-200 disabled:opacity-50"
-                            >
-                              Verify Basic
-                            </button>
-                            <button
-                              onClick={() => handleVerifyBillingReport(report, "PRO")}
-                              disabled={updatingReport === report.id}
-                              className="px-3 py-1 bg-purple-100 text-purple-700 rounded text-xs font-medium hover:bg-purple-200 disabled:opacity-50"
-                            >
-                              Verify Pro
-                            </button>
-                          </>
+                          <button onClick={() => reviewPayment(report)} disabled={updatingReport === report.id}
+                            className="px-3 py-1 bg-purple-100 text-purple-700 rounded text-xs font-medium disabled:opacity-50">
+                            Review payment
+                          </button>
                         )}
                         <button
-                          onClick={() => handleUpdateReport(report.id, "RESOLVED")}
+                          onClick={() => resolveReport(report)}
                           disabled={updatingReport === report.id}
                           className="px-3 py-1 bg-green-100 text-green-700 rounded text-xs font-medium hover:bg-green-200 disabled:opacity-50"
                         >
-                          Resolve
+                          {report.type === "BILLING" ? "Resolve without renewal" : "Resolve"}
                         </button>
                         <button
                           onClick={() => handleUpdateReport(report.id, "REJECTED")}

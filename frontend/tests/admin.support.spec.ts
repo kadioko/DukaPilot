@@ -4,6 +4,12 @@ test("admin shows failed loads, retries, and opens a shop support timeline on mo
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => localStorage.setItem("dukapilot_language", "en"));
   let allowOverview = false;
+  let resolved = false;
+  let paymentWrites = 0;
+  const billingReport = { id: "r1", type: "BILLING", status: "OPEN", description: "Reference: XYZ", user: {
+    phone: "0711111111", shop: { id: "s1", name: "Paid shop", plan: "PRO", subscriptionEndsAt: "2027-01-01",
+      subscriptionPayments: [{ amount: 35000, method: "MPESA", reference: "ABC123", paidAt: "2026-12-01" }] },
+  } };
   let savedNote = "";
   let referralRewarded = false;
   let referralRewardBody: { note?: string; overrideQualification?: boolean } | null = null;
@@ -20,7 +26,12 @@ test("admin shows failed loads, retries, and opens a shop support timeline on mo
       if (!allowOverview) return route.fulfill({ status: 503, json: { error: "Overview unavailable" } });
       return route.fulfill({ json: { summary: { users: 3, merchants: 2, suppliers: 1, admins: 1, shops: 2, products: 5, sales: 12, orders: 0, debts: 0, expenses: 0, paidShops: 1, auditLogs: 2 } } });
     }
-    if (pathname.endsWith("/admin/operations-summary")) return route.fulfill({ json: { openReports: 4, billingReports: 2, urgentReports: 1, qualifiedReferrals: 1, supplierReview: 0, loginFailures24h: 3, loginFailures7d: 9, shopsNeedingAction: 1, dueFollowUps: 1, reviewCheckouts: 0, recentNotes: [], latestAdminAction: null, paymentReviewQueue: [] } });
+    if (method === "POST" && pathname.endsWith("/payments")) paymentWrites++;
+    if (method === "PATCH" && pathname.endsWith("/reports/admin/r1")) {
+      resolved = route.request().postDataJSON().status === "RESOLVED";
+      return route.fulfill({ json: { report: billingReport } });
+    }
+    if (pathname.endsWith("/admin/operations-summary")) return route.fulfill({ json: { openReports: 4, billingReports: 2, urgentReports: 1, qualifiedReferrals: 1, supplierReview: 0, loginFailures24h: 3, loginFailures7d: 9, shopsNeedingAction: 1, dueFollowUps: 1, reviewCheckouts: 0, recentNotes: [], latestAdminAction: null, paymentReviewQueue: resolved ? [] : [billingReport] } });
     if (pathname.endsWith("/admin/support/admins")) return route.fulfill({ json: { admins: [{ id: "admin-1", name: "Admin" }] } });
     if (pathname.endsWith("/admin/support/shops")) return route.fulfill({ json: { shops: [{ id: "shop-1", name: "Kilosa Retail Shop", location: "Kilosa", plan: "PRO", computedStatus: "active", onboardingStatus: "NEEDS_HELP", user: { id: "owner-1", name: "Owner", phone: "+255700000001" }, lastContactedAt: null, nextFollowUpAt: null, supportAssignee: null }], total: 1, page: 1, totalPages: 1 } });
     if (pathname.endsWith("/admin/support/shops/shop-1/notes") && method === "POST") {
@@ -61,6 +72,11 @@ test("admin shows failed loads, retries, and opens a shop support timeline on mo
   await loadAlert.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByText("Total Users")).toBeVisible();
   await expect(page.getByText("Failed logins (24h)")).toBeVisible();
+  await expect(page.getByText(/Latest confirmed payment.*ABC123/)).toBeVisible();
+  await page.getByRole("button", { name: "Resolve without renewal" }).click();
+  await expect(page.getByText("No payment reports need review right now.")).toBeVisible();
+  expect(resolved).toBe(true);
+  expect(paymentWrites).toBe(0);
   await page.getByRole("button", { name: "Needs Action" }).click();
   await expect(page.getByText("Kilosa Retail Shop").first()).toBeVisible();
   await page.getByRole("button", { name: /Kilosa Retail Shop/ }).click();

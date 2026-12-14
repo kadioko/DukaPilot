@@ -34,7 +34,7 @@ const operationsSummary = wrap(async (_req, res) => {
     prisma.subscriptionCheckout.count({ where: { status: "REVIEW" } }),
     prisma.shopSupportNote.findMany({ select: { id: true, body: true, createdAt: true, shop: { select: { id: true, name: true } }, author: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 4 }),
     prisma.auditLog.findFirst({ where: { action: { startsWith: "admin." } }, select: { id: true, action: true, method: true, path: true, createdAt: true, user: { select: { id: true, name: true, phone: true, role: true } } }, orderBy: { createdAt: "desc" } }),
-    prisma.report.findMany({ where: { ...openReport, type: "BILLING" }, orderBy: { createdAt: "desc" }, take: 4, include: { user: { select: { id: true, name: true, phone: true, role: true, shop: { select: { id: true, name: true } } } } } }),
+    prisma.report.findMany({ where: { ...openReport, type: "BILLING" }, orderBy: { createdAt: "desc" }, take: 4, include: { user: { select: require("../lib/adminReportUser") } } }),
   ]);
   res.json({ openReports, billingReports, urgentReports, qualifiedReferrals, supplierReview, loginFailures24h, loginFailures7d, shopsNeedingAction, dueFollowUps, reviewCheckouts, recentNotes, latestAdminAction, paymentReviewQueue });
 });
