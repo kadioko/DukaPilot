@@ -1706,6 +1706,7 @@ model StockReceipt {
   requestKey          String?
   requestHash         String?
   invoiceNumber       String?
+  paymentDueDate      DateTime?                       @db.Date
   paymentMethod       PaymentMethod                   @default(CASH)
   paidAtReceipt       Int                             @default(0)
   paymentReference    String?
@@ -2577,4 +2578,18 @@ enum Priority {
   MEDIUM
   HIGH
   URGENT
+}
+
+model PaymentSweep {
+  id         String    @id @default(cuid())
+  source     String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  outcome    String    @default("RUNNING")
+  checked    Int       @default(0)
+  review     Int       @default(0)
+  pending    Int       @default(0)
+
+  @@index([startedAt])
+  @@map("payment_sweeps")
 }

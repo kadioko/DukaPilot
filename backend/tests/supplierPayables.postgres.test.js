@@ -102,7 +102,11 @@ test("supplier purchasing keeps partial stock receipts, payments, returns, retri
   assert.equal(orderAfterFirst.status, "PARTIALLY_RECEIVED");
   assert.equal(orderAfterFirst.items[0].receivedQuantity, 2);
 
-  const secondReceiptResponse = await invoke(stockReceiptController.receive, receiveRequest(order.id, product.id, 3));
+  const secondRequest = receiveRequest(order.id, product.id, 3);
+  secondRequest.body.paymentDueDate = "2025-02-30";
+  assert.equal((await invoke(stockReceiptController.receive, secondRequest)).statusCode, 400);
+  secondRequest.body.paymentDueDate = "2025-02-28";
+  const secondReceiptResponse = await invoke(stockReceiptController.receive, secondRequest);
   assert.equal(secondReceiptResponse.statusCode, 201);
   const secondReceiptId = secondReceiptResponse.payload.receipt.id;
   const overReceipt = await invoke(stockReceiptController.receive, receiveRequest(order.id, product.id, 1));
@@ -264,6 +268,21 @@ test("supplier purchasing keeps partial stock receipts, payments, returns, retri
   assert.equal(closeSummary.receiptPaymentCorrectionCashOut, 750);
   assert.equal(closeSummary.expectedCash, 1250);
 
+  const third = await prisma.stockReceipt.create({ data: { shopId: root.id, supplierId: supplier.id, totalProductCost: 600, totalLandedCost: 600 } });
+  const split = { user: { userId: user.id }, body: {
+    requestKey: crypto.randomUUID(), amount: 900, paymentMethod: "BANK",
+    allocations: [{ stockReceiptId: secondReceiptId, amount: 500 }, { stockReceiptId: third.id, amount: 400 }],
+  } };
+  const paid = await invoke(supplierPayableController.recordPayment, split);
+  assert.equal(paid.statusCode, 201);
+  split.body.allocations.reverse();
+  const retry = await invoke(supplierPayableController.recordPayment, split);
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.payload.payment.id, paid.payload.payment.id);
+  const summary = await invoke(supplierPayableController.list, { user: split.user, query: {} });
+  assert.equal(summary.payload.suppliers[0].overdue, 1750);
+  assert.equal(summary.payload.suppliers[0].creditAvailable, 200);
+  assert.equal(summary.payload.suppliers[0].balance, 1750);
   const raceOrder = await prisma.order.create({
     data: { shopId: root.id, supplierId: supplier.id, status: "CONFIRMED", totalAmount: 1000, items: { create: [{ productId: product.id, quantity: 1, unitPrice: 1000 }] } },
     include: { items: true },

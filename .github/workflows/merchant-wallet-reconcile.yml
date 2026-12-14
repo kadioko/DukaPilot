@@ -16,10 +16,12 @@ jobs:
         env:
           WALLET_CRON_SECRET: ${{ secrets.MERCHANT_WALLET_RECONCILE_CRON_SECRET }}
         run: |
+          set -euo pipefail
           if [ -z "$WALLET_CRON_SECRET" ]; then
             echo "nTZS payment reconciliation is not configured yet."
-            exit 0
+            exit 1
           fi
-          curl --fail --silent --show-error --request POST \
+          curl --fail --silent --show-error --max-time 300 --request POST \
             --header "Authorization: Bearer $WALLET_CRON_SECRET" \
-            https://dukapilotproduction.up.railway.app/api/cron/merchant-wallet-reconcile
+            https://dukapilotproduction.up.railway.app/api/cron/merchant-wallet-reconcile | \
+            jq -e 'if .outcome == "CLEAN" and .checked >= 0 then "All checked operations settled" else error("Payment review required. Check the private admin wallet.") end'

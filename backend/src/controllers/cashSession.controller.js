@@ -309,6 +309,12 @@ async function decorateSessions(tx, sessions) {
   });
 }
 
+const collections = asyncHandler(async (req, res) => {
+  const { dailyCollections } = require("../services/dailyCollections.service");
+  res.set("Cache-Control", "private, no-store");
+  res.json(await dailyCollections(prisma, await getShopIdForUser(req.user), req.query.day));
+});
+
 const current = asyncHandler(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
   const actorId = cashSessionActorId(req.user);
@@ -323,6 +329,7 @@ const current = asyncHandler(async (req, res) => {
   res.json({
     session: session ? publicCashSession(decoratedSessions.find((item) => item.id === session.id) || { ...session, summary: await summarizeSession(prisma, session) }) : null,
     sessions: decoratedSessions.map(publicCashSession),
+    canViewCollections: canManageAllSessions(req) && (!req.user.staffId || Boolean(req.user.permissions?.canViewReports)),
     canManageAllSessions: canManageAllSessions(req),
     canOpenOwnSession: canOpenOwnSession(req),
   });
@@ -482,4 +489,4 @@ const close = asyncHandler(async (req, res) => {
   res.json({ session: publicCashSession({ ...updated, summary }) });
 });
 
-module.exports = { current, history, get, open, close, summarizeSession, cashSaleWhere };
+module.exports = { collections, current, history, get, open, close, summarizeSession, cashSaleWhere };

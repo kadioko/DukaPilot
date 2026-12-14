@@ -28,7 +28,7 @@ type WalletTransaction = {
 };
 
 type WalletResponse = {
-  config: { enabled: boolean; subscriptionSettlementEnabled: boolean; feeBps: number; minimumWithdrawalTzs: number };
+  config: { demo?: boolean; enabled: boolean; subscriptionSettlementEnabled: boolean; feeBps: number; minimumWithdrawalTzs: number };
   wallet: { balanceTzs: number; pendingDepositTzs: number; pendingWithdrawalTzs: number };
   transactions: WalletTransaction[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
@@ -244,6 +244,10 @@ export default function WalletPage() {
 
   const wallet = data?.wallet || { balanceTzs: 0, pendingDepositTzs: 0, pendingWithdrawalTzs: 0 };
   const enabled = Boolean(data?.config.enabled);
+  if (data?.config.demo) return <AppShell><main className="mx-auto max-w-xl p-4">
+    <h1 className="text-xl font-bold">{sw ? "Salio la biashara" : "Merchant Balance"}</h1>
+    <p className="mt-3 rounded-lg bg-amber-50 p-4 text-sm text-amber-900">{sw ? "Akaunti ya demo haiwezi kutumia pesa halisi." : "Live wallet transactions and balances are hidden in demo accounts."}</p>
+  </main></AppShell>;
 
   return <AppShell>
     <div className="mx-auto max-w-5xl space-y-5 pb-24 lg:pb-8">

@@ -92,6 +92,7 @@ test("admin can identify and reconcile subscription revenue awaiting treasury", 
   await page.route("**/*api/**", async (route) => {
     const url = route.request().url();
     if (url.includes("/wallet/admin/transactions/wallet-sub-1/reconcile") && route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ confirmFunds: true });
       reconcileCalls += 1;
       settled = true;
       return route.fulfill({ json: { transaction: { id: "wallet-sub-1", providerStatus: "completed" } } });
@@ -99,6 +100,7 @@ test("admin can identify and reconcile subscription revenue awaiting treasury", 
     if (url.includes("/wallet/admin/overview")) return route.fulfill({ json: {
       config: { enabled: true, subscriptionSettlementEnabled: true, feeBps: 200, minimumWithdrawalTzs: 5000 },
       wallets: { count: 1, customerLiabilityTzs: 0 },
+      sweeps: { stale: true, lastCompletedAt: null, recent: [] },
       pending: { depositTzs: 0, withdrawalTzs: 0, treasurySettlementCount: settled ? 0 : 1, count: settled ? 0 : 1 },
       retainedPlatformFeeTzs: 0,
       retainedSubscriptionRevenueTzs: settled ? 0 : 15000,
@@ -116,6 +118,7 @@ test("admin can identify and reconcile subscription revenue awaiting treasury", 
         providerStatus: settled ? "completed" : null,
         providerId: settled ? "transfer-1" : null,
         needsTreasurySettlement: !settled,
+        failureCode: settled ? null : "insufficient_balance",
         failureReason: settled ? null : "The subscription is active, but its treasury transfer still needs reconciliation.",
         createdAt: "2026-09-27T14:07:32.771Z",
         shop: { id: "shop-1", name: "Kadioko Store", ownerName: "Kadioko", ownerPhone: "+255•••••9090" },
@@ -130,8 +133,33 @@ test("admin can identify and reconcile subscription revenue awaiting treasury", 
   await page.goto("/admin/wallet");
   await expect(page.getByText("TREASURY REVIEW", { exact: true })).toBeVisible();
   await expect(page.getByText("1 awaiting treasury", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(page.getByText(/No completed check in the past 15 minutes/)).toBeVisible();
+  await expect(page.getByText(/Automatic transfer retries paused/)).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry transfer" });
+  page.once("dialog", dialog => dialog.dismiss());
+  await retry.click();
+  expect(reconcileCalls).toBe(0);
+  page.once("dialog", dialog => dialog.accept());
+  await retry.click();
   await expect(page.getByText("Reconciled Kadioko Store.", { exact: true })).toBeVisible();
   await expect(page.getByText("TREASURY REVIEW", { exact: true })).toHaveCount(0);
   expect(reconcileCalls).toBe(1);
+});
+
+test("demo merchants cannot start live wallet operations", async ({ page }) => {
+  await page.route("**/*api/**", async route => {
+    const url = route.request().url();
+    if (url.includes("/auth/me")) return route.fulfill({ json: { user: {
+      id: "user-demo", role: "MERCHANT", language: "en", name: "Test Owner",
+      shop: { id: "shop-demo", name: "Demo Shop", isDemo: true }, features: {},
+    } } });
+    if (url.includes("/wallet?")) return route.fulfill({ json: {
+      config: { demo: true, enabled: false }, wallet: { balanceTzs: 0 }, transactions: [],
+    } });
+    if (url.includes("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/wallet");
+  await expect(page.getByText(/Live wallet transactions and balances are hidden/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(Withdraw|Deposit)$/ })).toHaveCount(0);
 });

@@ -20,11 +20,12 @@ test(`signed-out ${routePath} visits redirect to sign-in without an unhandled AP
     await route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "Unauthorized" }) });
   });
 
+  // Login consumes the one-time notice and immediately cleans the URL.
+  const redirected = page.waitForURL(/\/\?notice=login-required$/, { waitUntil: "commit" });
   await page.goto(routePath);
-
-  await expect(page).toHaveURL(/\/?notice=login-required$/);
+  await redirected;
   await expect(page.getByText("Please sign in to continue using DukaPilot.")).toBeVisible();
-  await page.waitForTimeout(250);
+  await expect(page).toHaveURL(/\/$/);
   expect(pageErrors).toEqual([]);
 });
 }
@@ -825,4 +826,60 @@ test("inventory makes unavailable summary counts explicit and allows recovery", 
   await page.getByRole("button", { name: "Retry" }).first().click();
   await expect.poll(() => summaryAttempts).toBe(failedAttempts + 1);
   await expect(page.getByRole("button", { name: /All Products.*3/ })).toBeVisible();
+});
+
+test("compare supplier quotes before placing an order and invalidate changed quantities", async ({ page }) => {
+  const posted: unknown[] = [];
+  const suppliers = [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { name: "Owner", role: "MERCHANT", language: "en", shop: { id: "shop", name: "Test Shop" } } } });
+    if (path.endsWith("/orders")) {
+      if (route.request().method() === "POST") {
+        posted.push(route.request().postDataJSON());
+        return route.fulfill({ json: { order: { id: "one" }, whatsappMessage: null } });
+      }
+      return route.fulfill({ json: { orders: [] } });
+    }
+    if (path.endsWith("/suppliers")) return route.fulfill({ json: { suppliers } });
+    if (path.includes("/suppliers/")) return route.fulfill({ json: { supplier: { catalogProducts: [] } } });
+    if (path.endsWith("/products")) return route.fulfill({ json: { products: url.searchParams.has("search") ? [] : [
+      { id: "rice", name: "Rice", unit: "kg", buyingPrice: 1888, currentStock: 2, minimumStock: 4 },
+    ] } });
+    if (path.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/orders");
+  await page.getByRole("button", { name: "New Order" }).first().click();
+  await page.getByRole("button", { name: /^Rice\b/ }).click();
+  await page.getByLabel("Search inventory products").fill("other");
+  await expect(page.getByRole("button", { name: /^Rice\b/ })).toHaveCount(0);
+  const open = page.getByText("Request and compare quotes");
+  await open.click();
+  await expect(page.getByLabel("Quote request")).toHaveValue(/Rice × 1 kg/);
+  const bid = async (id: string, price: string, delivery: string) => {
+    await page.getByRole("combobox", { name: /Quote from/ }).selectOption(id);
+    await page.getByLabel("Price per kg").fill(price);
+    await page.getByLabel("Delivery (TZS)").fill(delivery);
+  };
+  await bid("a", "2000", "0");
+  await page.getByRole("button", { name: "Use quote from Alpha" }).click();
+  await page.getByLabel("Rice quantity").fill("2");
+  await expect(page.getByRole("button", { name: "Place Order" })).toBeDisabled();
+  await open.click();
+  await expect(page.getByLabel("Quote request")).toHaveValue(/Rice × 2 kg/);
+  await bid("a", "2000", "1500");
+  await bid("b", "2250", "500");
+  const options = page.getByRole("button", { name: /Use quote from/ });
+  await expect(options).toHaveCount(2);
+  await expect(options.first()).toHaveAccessibleName("Use quote from Beta");
+  await options.first().click();
+  await expect(page.getByText(/Goods · TZS 4,500/)).toBeVisible();
+  await expect(page.getByText(/delivery cost when receiving stock · TZS 500/)).toBeVisible();
+  expect(posted).toHaveLength(0);
+  await page.getByRole("button", { name: "Place Order" }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0]).toEqual({ supplierId: "b", items: [{ productId: "rice", quantity: 2, unitPrice: 2250 }] });
 });

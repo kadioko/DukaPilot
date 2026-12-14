@@ -25,7 +25,6 @@ const overview = asyncHandler(async (req, res) => {
     orders,
     debts,
     expenses,
-    paidShops,
     auditLogs,
     recentPayments,
     onboardingRows,
@@ -37,6 +36,7 @@ const overview = asyncHandler(async (req, res) => {
     pushDeliveries,
     activePushDevices,
     shortcutEvents,
+    merchantMetrics,
   ] = await Promise.all([
     prisma.user.count(),
     prisma.user.count({ where: { role: "MERCHANT" } }),
@@ -48,9 +48,8 @@ const overview = asyncHandler(async (req, res) => {
     prisma.order.count(),
     prisma.debt.count(),
     prisma.expense.count(),
-    prisma.shop.count({ where: { plan: { in: ["BASIC", "PRO"] }, isActive: true } }),
     prisma.auditLog.count(),
-    prisma.subscriptionPayment.count({ where: { paidAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } } }),
+    prisma.subscriptionPayment.count({ where: { status: "CONFIRMED", shop: { isDemo: false }, paidAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } } }),
     prisma.shop.groupBy({ by: ["onboardingStatus"], _count: { id: true } }),
     prisma.shop.count({ where: { lastContactedAt: { not: null } } }),
     prisma.shop.count({ where: { followUpNotes: { not: null } } }),
@@ -79,7 +78,9 @@ const overview = asyncHandler(async (req, res) => {
       where: { eventName: "android_shortcut_opened", createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
       _count: { id: true },
     }),
+    require("../services/merchantMetrics.service").merchantMetrics(prisma),
   ]);
+  const paidShops = merchantMetrics.activePaid;
   const onboardingByStatus = Object.fromEntries(onboardingRows.map((row) => [row.onboardingStatus, row._count.id]));
   const eventsByName = Object.fromEntries(marketingEvents.map((row) => [row.eventName, row._count.id]));
   const deliveriesByStatus = Object.fromEntries(pushDeliveries.map((row) => [row.status, row._count.id]));
@@ -94,6 +95,7 @@ const overview = asyncHandler(async (req, res) => {
 
   res.json({
     summary: { users, merchants, suppliers, admins, shops, products, sales, orders, debts, expenses, paidShops, auditLogs },
+    merchantMetrics,
     launchAnalytics: {
       registrations: users,
       merchantShops: shops,

@@ -100,6 +100,12 @@ test("matching supplier and invoice pre-fills the remaining quantities from an o
   const quantity = page.getByRole("spinbutton", { name: "Quantity" });
   await expect(quantity).toHaveValue("8");
   await expect(quantity).toHaveAttribute("max", "8");
+  const due = page.getByLabel("Invoice due date (optional)");
+  await expect(due).toBeHidden();
+  await page.getByLabel("Amount paid now (TZS)").fill("100");
+  await expect(due).toBeVisible();
+  await due.fill("2027-01-15");
+  await expect(due).toHaveValue("2027-01-15");
   await quantity.fill("9");
   await page.getByRole("button", { name: "Receive stock" }).click();
   await expect.poll(() => receiveRequests).toBe(0);

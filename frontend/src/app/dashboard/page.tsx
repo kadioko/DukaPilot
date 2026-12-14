@@ -242,6 +242,24 @@ export default function DashboardPage() {
                 <Sparkles className="h-5 w-5 text-brand-300" />
                 <p className="text-sm font-bold">{lang === "sw" ? "Kinachohitaji hatua" : "Needs attention"}</p>
               </div>
+              {data?.features?.assistant && period === "today" && s && (
+                <div className="mt-4 rounded-xl bg-white/10 p-3 text-sm leading-6">
+                  <p className="font-bold">{lang === "sw" ? "Muhtasari wa leo" : "Today’s briefing"}</p>
+                  <p>{lang === "sw" ? "Mauzo halisi" : "Net sales"} · {formatTZS(s.netSales ?? (s.totalSales - (s.returnedSales || 0)))}</p>
+                  <p>{lang === "sw" ? "Matumizi" : "Expenses"} · {formatTZS(s.totalExpenses)}</p>
+                  {s.outOfStockCount > 0 ? (
+                    <Link href="/inventory?stockStatus=OUT" className="font-semibold text-brand-200 underline">
+                      {lang === "sw" ? `Kagua bidhaa ${s.outOfStockCount} zilizoisha` : `Review ${s.outOfStockCount} out of stock`}
+                    </Link>
+                  ) : s.lowStockCount > 0 ? (
+                    <Link href="/inventory?stockStatus=LOW" className="font-semibold text-brand-200 underline">
+                      {lang === "sw" ? `Kagua bidhaa ${s.lowStockCount} zinazopungua` : `Review ${s.lowStockCount} low on stock`}
+                    </Link>
+                  ) : s.pendingOrders > 0 ? (
+                    <Link href="/orders" className="font-semibold text-brand-200 underline">{lang === "sw" ? "Kagua oda zinazosubiri" : "Check pending orders"}</Link>
+                  ) : null}
+                </div>
+              )}
               <div className="mt-5 space-y-3">
                 <QuickAction
                   href="/inventory"

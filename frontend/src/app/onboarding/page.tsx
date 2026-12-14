@@ -7,7 +7,7 @@ import AppShell from "@/components/layout/AppShell";
 import { getCurrentSession } from "@/lib/api";
 import { useLang } from "@/lib/i18n";
 
-const steps = [
+const defaultSteps = [
   {
     icon: Settings,
     href: "/settings",
@@ -37,8 +37,8 @@ const steps = [
     href: "/sales",
     sw: "Rekodi mauzo ya kwanza",
     en: "Record first sale",
-    swBody: "Jaribu mauzo ya cash, M-Pesa au credit ili dashboard ianze kusoma biashara.",
-    enBody: "Try a cash, M-Pesa, or credit sale so the dashboard starts reading the business.",
+    swBody: "Rekodi mauzo halisi na njia ya malipo ya mteja. Tumia akaunti ya demo kufanya mazoezi.",
+    enBody: "Record a real sale and how the customer paid. Use a demo account for practice.",
   },
   {
     icon: Share2,
@@ -58,29 +58,62 @@ const steps = [
   },
 ];
 
+function stepsFor(category: string) {
+  const [settings, inventory, staff, sale, catalog, pricing] = defaultSteps;
+  const start = { ...inventory, href: "/inventory?action=add" };
+  if (category === "beauty") {
+    Object.assign(start, { href: "/inventory/services", en: "Add a service", sw: "Ongeza huduma",
+      enBody: "Set the name and price for a service such as a haircut. Add cosmetics separately under Inventory.",
+      swBody: "Weka jina na bei ya huduma kama kukata nywele. Ongeza vipodozi kama bidhaa tofauti." });
+  } else if (category === "livestock" || category === "farm") {
+    Object.assign(start, { href: category === "farm" ? "/crops" : "/farm",
+      en: category === "farm" ? "Start a crop cycle" : "Set up a livestock group",
+      sw: category === "farm" ? "Anza mzunguko wa mazao" : "Weka kundi la mifugo",
+      enBody: "Choose your production activity and record its inputs before selling the output.",
+      swBody: "Chagua shughuli yako na uweke pembejeo kabla ya kuuza mazao." });
+  } else if (category === "restaurant" || category === "bar") {
+    Object.assign(start, { en: "Add your first menu item", sw: "Ongeza chakula au kinywaji",
+      enBody: "Set a selling price and unit per portion. Record ingredients separately for food preparation.",
+      swBody: "Weka bei na kipimo cha kila sahani au kinywaji. Rekodi viungo vya mapishi kando." });
+  } else if (category === "pharmacy") {
+    Object.assign(start, { en: "Add a product with an expiry date", sw: "Ongeza bidhaa na tarehe ya kuisha",
+      enBody: "Check the expiry date on the package, then enter quantity, buying price and selling price.",
+      swBody: "Kagua tarehe ya mwisho wa matumizi kwenye kifurushi. Weka idadi, bei ya kununua na bei ya kuuza." });
+  } else if (category === "hardware") {
+    Object.assign(start, { en: "Set units and selling prices", sw: "Weka vipimo na bei za kuuza",
+      enBody: "Choose the unit you sell, such as a bag or piece. Add a wholesale price if needed.",
+      swBody: "Chagua kipimo cha mauzo kama mfuko au kipande. Ongeza bei ya jumla ikihitajika." });
+  }
+  return [start, sale, settings, staff, catalog, pricing];
+}
+
 export default function OnboardingPage() {
   const lang = useLang();
   const [done, setDone] = useState<Record<string, boolean>>({});
   const [referralCode, setReferralCode] = useState("");
+  const [scope, setScope] = useState("");
+  const [category, setCategory] = useState("");
+  const steps = stepsFor(category);
 
   useEffect(() => {
-    try {
-      setDone(JSON.parse(localStorage.getItem("dukapilot_onboarding_done") || "{}"));
-    } catch {
-      setDone({});
-    }
-  }, []);
-
-  useEffect(() => {
-    getCurrentSession<{ user: { shop?: { referralCode?: string } | null } }>()
-      .then(({ user }) => setReferralCode(user.shop?.referralCode || ""))
+    getCurrentSession<{ user: { id: string; staff?: { id: string }; shop?: { id: string; category?: string; referralCode?: string } | null } }>()
+      .then(({ user }) => {
+        setReferralCode(user.shop?.referralCode || "");
+        setCategory(user.shop?.category || "");
+        if (!user.shop?.id || !user.id) return;
+        const key = "dukapilot_onboarding_done:" + user.shop.id + ":" + (user.staff?.id || user.id);
+        setScope(key);
+        try { setDone(JSON.parse(localStorage.getItem(key) || "{}") || {}); }
+        catch { setDone({}); }
+      })
       .catch(() => {});
   }, []);
 
   function toggleDone(href: string) {
     setDone((current) => {
       const next = { ...current, [href]: !current[href] };
-      localStorage.setItem("dukapilot_onboarding_done", JSON.stringify(next));
+      try { if (scope) localStorage.setItem(scope, JSON.stringify(next)); }
+      catch { /* Keep checklist usable when device storage is unavailable. */ }
       return next;
     });
   }
@@ -123,7 +156,7 @@ export default function OnboardingPage() {
               <button
                 type="button"
                 onClick={() => toggleDone(step.href)}
-                aria-label={done[step.href] ? "Mark incomplete" : "Mark complete"}
+                aria-label={lang === "sw" ? (done[step.href] ? "Ondoa alama" : "Weka alama ya kukamilika") : (done[step.href] ? "Mark incomplete" : "Mark complete")}
                 className={`mt-1 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border min-h-0 ${done[step.href] ? "border-green-600 bg-green-600 text-white" : "border-gray-300 text-transparent"}`}
               >
                 <CheckCircle2 className="h-4 w-4" />
@@ -138,7 +171,7 @@ export default function OnboardingPage() {
                 <h2 className="mt-1 font-semibold text-gray-950">{lang === "sw" ? step.sw : step.en}</h2>
                 <p className="mt-1 text-sm leading-6 text-gray-600">{lang === "sw" ? step.swBody : step.enBody}</p>
               </div>
-              <Link href={step.href} className="mt-1 inline-flex rounded-lg p-2 text-gray-300 hover:bg-brand-50 hover:text-brand-600">
+              <Link href={step.href} aria-label={lang === "sw" ? step.sw : step.en} className="mt-1 inline-flex rounded-lg p-2 text-gray-300 hover:bg-brand-50 hover:text-brand-600">
                 <ExternalLink className="h-4 w-4" />
               </Link>
             </div>

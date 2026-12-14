@@ -300,3 +300,22 @@ test("orders with receipt history cannot be deleted, while empty pending/cancell
   assert.equal(receivedOrderRes.statusCode, 409);
   assert.equal(deleted, false);
 });
+
+test("supplier orders use quoted prices and reject totals beyond the storage limit", async () => {
+  const writes = [];
+  const ctrl = loadController({
+    shop: { findUnique: async () => ({ id: "shop-1", name: "Test" }) },
+    supplier: { findFirst: async () => ({ id: "supplier-1" }) },
+    product: { findMany: async () => [{ id: "rice", buyingPrice: 3000 }] },
+    order: { create: async ({ data }) => { writes.push(data); return { id: "one", ...data, supplier: {}, items: [] }; } },
+  });
+  for (const unitPrice of [2250, 1500000000]) {
+    const res = createRes();
+    await ctrl.create({ user: { userId: "user-1" }, body: {
+      supplierId: "supplier-1", items: [{ productId: "rice", quantity: 2, unitPrice }],
+    } }, res);
+    assert.equal(res.statusCode, unitPrice === 2250 ? 201 : 400);
+  }
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].totalAmount, 4500);
+});

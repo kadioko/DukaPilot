@@ -6,6 +6,7 @@ const { requireActiveSubscription } = require("../middleware/subscription");
 router.use(authenticate);
 router.use(requireRole("MERCHANT", "ADMIN"));
 router.use(requireAnyPermission("canSell", "canManageCashSessions"));
+router.get("/collections", requireActiveSubscription, requirePermission("canManageCashSessions"), requirePermission("canViewReports"), controller.collections);
 router.use((req, res, next) => {
   const closingExistingSession = req.method === "POST" && /^\/[^/]+\/close$/.test(req.path);
   const verifyingExistingSession = req.method === "GET" && /^\/[^/]+$/.test(req.path)

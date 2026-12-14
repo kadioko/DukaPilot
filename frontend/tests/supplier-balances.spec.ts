@@ -127,3 +127,50 @@ test("supplier return progress is recorded as an informational, append-only upda
   await page.getByRole("button", { name: /Mlimani Wholesale/ }).click();
   await expect(page.getByText("Return progress: Handed over (recorded)", { exact: true })).toBeVisible();
 });
+
+test("one supplier payment splits across receipts and preserves its key on retry", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const posted: Array<{ requestKey: string; amount: number; allocations: unknown[] }> = [];
+  await page.route("**/*api/**", async (route) => {
+    const url = route.request().url();
+    if (url.includes("/auth/me")) return route.fulfill({ json: { user: { id: "a", role: "MERCHANT", language: "en", shop: { id: "shop", name: "Test" } } } });
+    if (url.includes("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    if (url.includes("/supplier-payables/payments")) {
+      posted.push(route.request().postDataJSON());
+      return route.fulfill({ status: posted.length === 1 ? 409 : 201, json: posted.length === 1 ? { error: "Retry this" } : { payment: { id: "paid" } } });
+    }
+    if (url.includes("/supplier-payables/s1/receipts")) {
+      const receipts = [1200, 700, -200].map((balance, i) => ({
+        id: "r" + i, invoiceNumber: "INV-" + i, supplier: { id: "s1", name: "Supplier A" },
+        balance, totalLandedCost: 1500, paidAtReceipt: 1500 - balance, paymentMethod: "BANK",
+        receivedAt: "2026-10-10T08:00:00Z", credits: [], paymentAllocations: [], items: [], paymentCorrections: [],
+      }));
+      return route.fulfill({ json: { receipts, pagination: { page: 1, totalPages: 1 } } });
+    }
+    if (url.includes("/supplier-payables?")) return route.fulfill({ json: {
+      suppliers: [{ id: "s1", name: "Supplier A", balance: 1700, current: 1900, days31To60: 0, days61To90: 0, over90: 0, receiptCount: 3 }],
+      pagination: { page: 1, totalPages: 1 },
+    } });
+    return route.fulfill({ json: { items: [], unreadCount: 0 } });
+  });
+  await page.goto("/supplier-balances");
+  await page.getByRole("button", { name: /Supplier A/ }).click();
+  await page.getByRole("button", { name: "Record payment" }).first().click();
+  await page.getByLabel("Amount (TZS)").fill("1000");
+  await page.getByText("Include other receipts on this page").click();
+  await expect(page.getByLabel("Pay INV-2")).toHaveCount(0);
+  await page.getByLabel("Pay INV-1").fill("800");
+  await page.getByRole("button", { name: "Save record" }).click();
+  expect(posted).toHaveLength(0);
+  await page.getByLabel("Pay INV-1").fill("500");
+  await page.getByLabel("Payment method").selectOption("BANK");
+  await page.getByRole("button", { name: "Save record" }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  await page.getByRole("button", { name: "Save record" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(posted).toHaveLength(2);
+  expect(posted[0]).toEqual(posted[1]);
+  expect(posted[0]).toMatchObject({ amount: 1500, paymentMethod: "BANK", allocations: [
+    { stockReceiptId: "r0", amount: 1000 }, { stockReceiptId: "r1", amount: 500 },
+  ] });
+});

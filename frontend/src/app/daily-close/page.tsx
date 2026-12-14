@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, CircleDollarSign, LockKeyhole, RefreshCw, Search, WalletCards } from "lucide-react";
 import Link from "next/link";
+import CollectionsCheck from "./CollectionsCheck";
 import AppShell from "@/components/layout/AppShell";
 import { CurrencyInput } from "@/components/ui/CurrencyInput";
 import { api, ApiError, createApiRequestId, formatTZS, getCurrentSession, selectedBranchId } from "@/lib/api";
@@ -66,6 +67,7 @@ interface Pagination {
 interface SessionResponse {
   session: CashSession | null;
   sessions: CashSession[];
+  canViewCollections?: boolean;
   canManageAllSessions: boolean;
   canOpenOwnSession: boolean;
 }
@@ -276,6 +278,7 @@ export default function DailyClosePage() {
           <div><h1 className="text-xl font-bold text-gray-950">{lang === "sw" ? "Funga Siku / Z-Report" : "Daily Close / Z-Report"}</h1><p className="mt-1 text-sm text-gray-500">{lang === "sw" ? "Linganisha pesa halisi na mauzo ya taslimu ya shift yako." : "Reconcile counted cash against your shift's cash activity."}</p></div>
           <button type="button" onClick={() => { load(); loadHistory(); }} className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-300 text-gray-600" title={lang === "sw" ? "Sasisha" : "Refresh"} aria-label={lang === "sw" ? "Sasisha" : "Refresh"}><RefreshCw className="h-4 w-4" /></button>
         </header>
+        {data?.canViewCollections && <CollectionsCheck sw={lang === "sw"} />}
         {cashOwner && <Link href="/cash-on-hand" className="inline-flex items-center gap-2 text-sm font-semibold text-brand-700 underline"><WalletCards className="h-4 w-4" />{lang === "sw" ? "Rekodi makabidhiano ya fedha" : "Record a cash handover"}</Link>}
 
         {!closeTarget ? (data?.canOpenOwnSession === false ? <ShiftSupervisorCard lang={lang} teamOpenCount={openTeamSessions.length} /> : <>

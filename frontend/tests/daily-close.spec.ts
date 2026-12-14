@@ -240,3 +240,35 @@ test("owner records a bank transfer before counting the drawer in Daily Close", 
   await page.locator("details").filter({ hasText: /Cash moved before count/ }).locator("summary").click();
   await expect(page.getByText(/Cash moved before count/).first()).toBeVisible();
 });
+
+test("branch collections compare statement amounts separately from drawer cash", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/*api/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT", language: "en", shop: { id: "shop", name: "Shop" } } } });
+    if (path.endsWith("/cash-sessions/current")) return route.fulfill({ json: { session: null, sessions: [], canManageAllSessions: true, canViewCollections: true } });
+    if (path.endsWith("/cash-sessions/collections")) return route.fulfill({ json: { day: url.searchParams.get("day"), methods: [
+      { method: "MPESA", net: 14000, count: 3, missing: 1, duplicates: 1 },
+    ] } });
+    if (path.endsWith("/cash-sessions/history")) return route.fulfill({ json: { sessions: [], pagination: { page: 1, totalPages: 1 } } });
+    if (path.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], unreadCount: 0 } });
+  });
+  await page.goto("/daily-close");
+  await page.getByText("Compare branch collections").click();
+  await page.getByRole("button", { name: "Load collections" }).click();
+  await expect(page.getByText(/Missing references 1/)).toBeVisible();
+  await page.getByLabel(/M-Pesa.*Actual/).fill("13000");
+  await expect(page.getByText(/Difference.*1,000/)).toBeVisible();
+  await page.getByLabel(/M-Pesa.*Actual/).fill("14000");
+  await expect(page.getByText("Matched", { exact: true })).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download CSV" }).click();
+  const csv = await (await download).createReadStream();
+  let text = "";
+  for await (const chunk of csv) text += chunk;
+  expect(text).toContain(",MPESA,14000,14000,0,3,1,1");
+  await page.getByLabel("Collections date").fill("2025-01-01");
+  await expect(page.getByText("Matched", { exact: true })).toHaveCount(0);
+});

@@ -66,3 +66,51 @@ test("malformed offline sale stays recoverable and does not crash Sales", async 
   expect(saved[0].payload).toEqual({});
   expect(saved[1].payload).toBeUndefined();
 });
+
+test("a sale queued during sync survives the earlier sale being acknowledged", async ({ page }) => {
+  const key = "dukapilot_pending_sales:shop-a_shop-a_owner-a";
+  const product = { id: "prod-1", name: "Sukari", unit: "pcs", sellingPrice: 3000, buyingPrice: 2500, currentStock: 10, doesNotExpire: true };
+  await page.addInitScript((key) => {
+    localStorage.setItem("dukapilot_session_active", "1");
+    localStorage.setItem(key, JSON.stringify([{
+      id: "original", branchId: "", createdAt: new Date().toISOString(), total: 3000,
+      payload: { clientReference: "original", paymentMethod: "CASH", saleMode: "RETAIL",
+        items: [{ productId: "prod-1", quantity: 1, unitPrice: 3000 }] },
+    }]));
+  }, key);
+
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let syncing = false;
+  await page.route("**/*api/**", async (route) => {
+    const request = route.request();
+    const url = request.url();
+    if (url.endsWith("/auth/me")) return route.fulfill({ json: { user: {
+      id: "owner-a", businessShopId: "shop-a", shop: { id: "shop-a", name: "Shop A" }, role: "MERCHANT", language: "en",
+    } } });
+    if (url.includes("/products?")) return route.fulfill({ json: { products: [product], pagination: { total: 1 } } });
+    if (url.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    if (url.endsWith("/sales") && request.method() === "POST") {
+      if (request.postDataJSON().clientReference !== "original") return route.abort("failed");
+      syncing = true;
+      await hold;
+      return route.fulfill({ json: { sale: { id: "original" } } });
+    }
+    return route.fulfill({ json: { items: [], customers: [], settings: {}, products: [], sales: [], unreadCount: 0 } });
+  });
+  const queue = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "[]"), key);
+  await page.goto("/sales");
+  try {
+    await expect.poll(() => syncing).toBe(true);
+    await page.locator("button").filter({ hasText: "Sukari" }).click();
+    await page.getByRole("button", { name: /complete sale/i }).click();
+    await expect.poll(queue).toHaveLength(2);
+  } finally {
+    release();
+  }
+  await expect(page.getByText(/1 pending sync/i)).toBeVisible();
+  const saved = await queue();
+  expect(saved).toHaveLength(1);
+  expect(saved[0].id).not.toBe("original");
+  expect(saved[0].payload.clientReference).toBe(saved[0].id);
+});

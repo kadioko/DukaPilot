@@ -152,5 +152,30 @@ test("dashboard shows a retry action after both automatic read attempts fail", a
   failDashboard = false;
   await page.getByRole("button", { name: "Jaribu tena" }).click();
   await expect(page.getByText("Hakuna mauzo ya leo bado.").first()).toBeVisible();
+  await expect(page.getByText("Muhtasari wa leo", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Kagua bidhaa 1 zinazopungua" })).toHaveAttribute("href", "/inventory?stockStatus=LOW");
   expect(dashboardRequests).toBeGreaterThanOrEqual(3);
+});
+
+test("service onboarding keeps progress separate for each business", async ({ page }) => {
+  let shopId = "salon-one";
+  await page.route("**/*api/**", async route => {
+    const url = route.request().url();
+    if (url.includes("/auth/me")) return route.fulfill({ json: { user: {
+      id: "owner-one", role: "MERCHANT", language: "en", name: "Test Owner",
+      shop: { id: shopId, name: "Test Salon", category: "beauty" }, features: {},
+    } } });
+    if (url.includes("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/onboarding");
+  const service = page.getByRole("link", { name: "Add a service" });
+  await expect(service).toHaveAttribute("href", "/inventory/services");
+  await page.getByRole("button", { name: "Mark complete" }).first().click();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Mark incomplete" })).toHaveCount(1);
+  shopId = "salon-two";
+  await page.reload();
+  await expect(service).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark incomplete" })).toHaveCount(0);
 });

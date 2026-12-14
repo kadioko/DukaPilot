@@ -13,14 +13,25 @@ function providerDefinitelyRejectedInitiation(error) {
   return code === "initiation_failed" || [400, 401, 403, 404].includes(Number(error?.providerStatus));
 }
 
+// A webhook or another retry can finish while the provider call is in flight.
+// Update only the same open attempt and never reset a confirmed checkout.
+async function updateOpenCheckout(record, data) {
+  try {
+    return await prisma.subscriptionCheckout.update({
+      where: { id: record.id, AND: [{ providerId: record.providerId ?? null }], status: { in: ["PENDING", "REVIEW"] } },
+      data,
+    });
+  } catch (error) {
+    if (error.code !== "P2025") throw error;
+    return prisma.subscriptionCheckout.findUniqueOrThrow({ where: { id: record.id } });
+  }
+}
+
 async function markCheckoutAfterProviderError(checkoutId, error) {
   const current = await prisma.subscriptionCheckout.findUnique({ where: { id: checkoutId } });
   if (!current || ["CONFIRMED", "FAILED"].includes(current.status)) return current;
   const failed = !current.providerId && providerDefinitelyRejectedInitiation(error);
-  return prisma.subscriptionCheckout.update({
-    where: { id: current.id },
-    data: { status: failed ? "FAILED" : "REVIEW", ...(failed ? { activeShopKey: null } : {}) },
-  });
+  return updateOpenCheckout(current, { status: failed ? "FAILED" : "REVIEW", ...(failed ? { activeShopKey: null } : {}) });
 }
 
 function ownerOnly(req, res, next) {
@@ -44,11 +55,18 @@ async function initiateProviderCheckout(record) {
     body: JSON.stringify({ ...destination, amountTzs: record.amount, phoneNumber: record.phone.slice(1), paymentMethod: "mobile_money" }),
   });
   if (typeof deposit.id !== "string" || !/^[a-f0-9-]{36}$/i.test(deposit.id)) throw new Error("Missing deposit identifier");
-  return prisma.subscriptionCheckout.update({ where: { id: record.id }, data: { providerId: deposit.id, status: "PENDING" } });
+  return updateOpenCheckout(record, { providerId: deposit.id, status: "PENDING" });
+}
+
+async function isDemo(shopId) {
+  const shop = await prisma.shop.findUnique({ where: { id: shopId }, select: { isDemo: true } });
+  if (!shop) fail("Business not found.", 404);
+  return shop.isDemo;
 }
 
 const getCheckoutConfig = wrap(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
+  if (await isDemo(shopId)) return res.json({ enabled: false, prices: ntzs.PRICES, pending: null });
   const pending = await prisma.subscriptionCheckout.findFirst({ where: { shopId, activeShopKey: shopId }, orderBy: { createdAt: "desc" } });
   res.json({ enabled: ntzs.configured(), prices: ntzs.PRICES, pending: pending ? publicCheckout(pending) : null });
 });
@@ -59,6 +77,7 @@ const createCheckout = wrap(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
   if (!Object.hasOwn(ntzs.PRICES, plan) || !/^[a-f0-9-]{36}$/i.test(requestKey || "") || !/^\+255[67]\d{8}$/.test(phone)) fail("Select Basic or Pro and enter a valid Tanzanian mobile number.");
   const shopId = await getShopIdForUser(req.user);
+  if (await isDemo(shopId)) fail("Live checkout is unavailable in demo accounts.", 403);
   const checkout = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM shops WHERE id = ${shopId} FOR UPDATE`;
     const prior = await tx.subscriptionCheckout.findUnique({ where: { requestKey } });
@@ -136,6 +155,7 @@ const checkCheckout = wrap(async (req, res) => {
 
 const retryCheckout = wrap(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
+  if (await isDemo(shopId)) fail("Live checkout is unavailable in demo accounts.", 403);
   let record = await prisma.subscriptionCheckout.findFirst({ where: { id: req.params.id, shopId } });
   if (!record) fail("Payment not found.", 404);
   if (record.status !== "REVIEW") fail("Only a payment needing review can be retried.", 409);
@@ -180,6 +200,7 @@ const adminRetryException = wrap(async (req, res) => {
   let record = await prisma.subscriptionCheckout.findUnique({ where: { id: req.params.id } });
   if (!record) fail("Payment exception not found.", 404);
   if (record.status !== "REVIEW") fail("This payment no longer needs review.", 409);
+  if (!record.providerId && await isDemo(record.shopId)) fail("Live checkout is unavailable in demo accounts.", 403);
   try {
     if (!record.providerId) record = await initiateProviderCheckout(record);
     record = await reconcile(record);

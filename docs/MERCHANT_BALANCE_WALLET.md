@@ -100,7 +100,7 @@ is controlled only by `NTZS_MERCHANT_BALANCE_WITHDRAWAL_FEE_BPS`.
    Merchant Balance provider user to the separate DukaPilot treasury address
    through `POST /transfers` with a stable provider idempotency key.
 6. If the provider response is lost or remains pending, the subscription stays
-   active and reconciliation retries that same treasury transfer. It never
+   active and eligible retries use that same treasury transfer. It never
    debits the merchant or extends the subscription again.
 7. A client retry reuses the same request key and returns the original result;
    it cannot debit the balance or extend the plan a second time.
@@ -213,9 +213,15 @@ Set the same strong random value as `MERCHANT_WALLET_RECONCILE_CRON_SECRET` in
 Railway and as the GitHub Actions secret with that exact name. The
 [`merchant-wallet-reconcile` workflow](../.github/workflows/merchant-wallet-reconcile.yml)
 checks known merchant-wallet and subscription provider IDs every 15 minutes.
-It intentionally does not re-send an operation with no provider ID: that case
-remains in review until an owner or platform admin presses Check, preserving
-the original idempotency key.
+Deposits, withdrawals and online checkouts without a provider reference stay
+in review until an authorized person checks the original request. Treasury
+transfers use a stable settlement key. An insufficient balance pauses their
+automatic retries. A platform admin must verify the provider history, confirm
+funds and pass the server's pool check to retry. New live operations and manual
+adjustments are blocked on demo accounts. Existing records stay in admin history.
+
+The heartbeat, optional five-minute worker and recovery steps are documented
+in [Reliability and reconciliation](RELIABILITY_AND_RECONCILIATION.md).
 
 ## Controlled Production Rollout
 

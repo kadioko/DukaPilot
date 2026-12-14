@@ -5,8 +5,8 @@ export const partial = "DukaPilot";
 
 export default defineRailway(() => {
   const backend = service("DukaPilot", {
-    source: github("kadioko/DukaPilot", { branch: "main", checkSuites: false, rootDirectory: "backend" }),
-    build: { buildCommand: "npm install && npm run db:deploy", builder: "NIXPACKS", dockerfilePath: "/backend/Dockerfile", watchPatterns: ["/backend/**"] },
+    source: github("kadioko/DukaPilot", { branch: "main", checkSuites: true, rootDirectory: "backend" }),
+    build: { buildCommand: null, builder: "DOCKERFILE", dockerfilePath: "/backend/Dockerfile", watchPatterns: ["/backend/**"] },
     deploy: { restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 5 },
     start: "node scripts/migrate-and-start.js",
     healthcheck: "/health",

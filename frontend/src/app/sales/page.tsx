@@ -374,7 +374,8 @@ export default function SalesPage() {
     }
 
     try {
-      const remaining: PendingSale[] = [];
+      const synced = new Set<string>();
+      const failed = new Map<string, PendingSale>();
       const events: SyncEvent[] = [];
       for (const sale of pending) {
         if (!sale.payload || !Array.isArray(sale.payload.items) || sale.payload.items.length === 0) {
@@ -382,17 +383,17 @@ export default function SalesPage() {
             ? "Mauzo yaliyohifadhiwa hayajakamilika. Kagua au yaondoe kabla ya kusawazisha."
             : "This saved sale is incomplete. Review or remove it before syncing.";
           const nextSale = { ...sale, attempts: (sale.attempts || 0) + 1, lastError: message };
-          remaining.push(nextSale);
+          failed.set(sale.id, nextSale);
           events.push({ id: newLocalId(), at: new Date().toISOString(), status: "failed", total: sale.total, message });
           reportSyncEvent({ status: "FAILED", total: sale.total, message, attempts: nextSale.attempts, localId: sale.id });
           continue;
         }
         if ((sale.branchId || "") !== selectedBranchId()) {
-          remaining.push(sale);
           continue;
         }
         try {
           await api.post("/sales", sale.payload, lang);
+          synced.add(sale.id);
           events.push({
             id: newLocalId(),
             at: new Date().toISOString(),
@@ -404,7 +405,7 @@ export default function SalesPage() {
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : t("common.error", lang);
           const nextSale = { ...sale, attempts: (sale.attempts || 0) + 1, lastError: message };
-          remaining.push(nextSale);
+          failed.set(sale.id, nextSale);
           events.push({
             id: newLocalId(),
             at: new Date().toISOString(),
@@ -417,6 +418,11 @@ export default function SalesPage() {
           reportSyncEvent({ status: "FAILED", total: sale.total, message, attempts: nextSale.attempts, localId: sale.id });
         }
       }
+      // A cashier can queue or remove sales while the network requests are in flight.
+      // Apply only the results of this batch to the current queue.
+      const remaining = readPendingSales(offlineScope)
+        .filter((sale) => !synced.has(sale.id))
+        .map((sale) => failed.get(sale.id) ?? sale);
       writePendingSales(offlineScope, remaining);
       if (events.length > 0) {
         const nextHistory = [...events, ...readSyncHistory(offlineScope)];
@@ -425,7 +431,7 @@ export default function SalesPage() {
       }
       setPendingSales(remaining);
       setLastSyncAt(new Date().toISOString());
-      if (remaining.length < pending.length) {
+      if (synced.size > 0) {
         toast(lang === "sw" ? "Mauzo ya bila intaneti yamesawazishwa." : "Offline sales synced.", "success");
         refreshProducts();
       }
@@ -487,8 +493,8 @@ export default function SalesPage() {
       ? "Ondoa sale hii ya offline? Fanya hivi tu kama umeirekodi kwa mkono."
       : "Remove this offline sale? Only do this if you recorded it manually.");
     if (!confirmed) return;
-    const nextPending = pendingSales.filter((item) => item.id !== id);
     if (!offlineScope) return;
+    const nextPending = readPendingSales(offlineScope).filter((item) => item.id !== id);
     writePendingSales(offlineScope, nextPending);
     setPendingSales(nextPending);
     reportSyncEvent({ status: "REMOVED", total: sale.total, message: sale.lastError, attempts: sale.attempts || 0, localId: sale.id });

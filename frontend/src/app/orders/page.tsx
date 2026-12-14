@@ -1,5 +1,6 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import QuoteComparison, { type Selection } from "./QuoteComparison";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import { CurrencyInput } from "@/components/ui/CurrencyInput";
@@ -85,7 +86,10 @@ export default function OrdersPage() {
   const [catalogImport, setCatalogImport] = useState<SupplierCatalogProduct | null>(null);
   const [retailPriceDraft, setRetailPriceDraft] = useState("");
   const [minimumStockDraft, setMinimumStockDraft] = useState("5");
-  const [orderItems, setOrderItems] = useState<{ productId: string; quantity: number; unitPrice?: number }[]>([]);
+  const [orderItems, setOrderItems] = useState<{ productId: string; name: string; unit: string; quantity: number; unitPrice?: number }[]>([]);
+  const [chosen, setChosen] = useState<Selection | null>(null);
+  const catalogRequest = useRef(0);
+  const cartKey = JSON.stringify(orderItems.map(item => [item.productId, item.quantity]));
   const [note, setNote] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [saving, setSaving] = useState(false);
@@ -153,21 +157,32 @@ export default function OrdersPage() {
     return () => { cancelled = true; };
   }, [productSearch, toast, lang]);
 
-  function addItem(productId: string) {
+  function clearChosen() {
+    if (!chosen) return;
+    setChosen(null);
+    void selectSupplier("");
+  }
+
+  function addItem(product: Product) {
+    const { id: productId, name, unit } = product;
+    if (orderItems.some(item => item.productId === productId)) return;
+    clearChosen();
     setOrderItems((prev) => {
       if (prev.find((i) => i.productId === productId)) return prev;
-      return [...prev, { productId, quantity: 1 }];
+      return [...prev, { productId, name, unit, quantity: 1 }];
     });
   }
 
   async function selectSupplier(supplierId: string) {
+    const attempt = ++catalogRequest.current;
     setSelectedSupplier(supplierId);
     setSupplierCatalog([]);
     if (!supplierId) return;
     try {
       const data = await api.get<{ supplier: SupplierDetails }>(`/suppliers/${supplierId}`);
-      setSupplierCatalog(data.supplier.catalogProducts || []);
+      if (attempt === catalogRequest.current) setSupplierCatalog(data.supplier.catalogProducts || []);
     } catch (error) {
+      if (attempt !== catalogRequest.current) return;
       toast(error instanceof Error ? error.message : t("common.error", lang), "error");
     }
   }
@@ -193,7 +208,7 @@ export default function OrdersPage() {
         const withoutCurrent = current.filter((product) => product.id !== data.product.id);
         return [...withoutCurrent, data.product];
       });
-      addItem(data.product.id);
+      addItem(data.product);
       setCatalogImport(null);
       toast(lang === "sw" ? "Bidhaa imeongezwa kwenye inventory na order." : "Product added to inventory and this order.", "success");
     } catch (error) {
@@ -204,21 +219,24 @@ export default function OrdersPage() {
   }
 
   function updateItemQty(productId: string, qty: number) {
+    clearChosen();
     setOrderItems((prev) =>
-      prev.map((i) => i.productId === productId ? { ...i, quantity: Math.max(1, qty) } : i)
+      prev.map((i) => i.productId === productId ? { ...i, quantity: Math.min(2147483647, Math.max(1, Math.trunc(qty))) } : i)
     );
   }
 
   function removeItem(productId: string) {
+    clearChosen();
     setOrderItems((prev) => prev.filter((i) => i.productId !== productId));
   }
 
   function fillLowStock() {
+    clearChosen();
     const lowItems = products
       .filter((p) => p.currentStock <= p.minimumStock)
       .map((p) => ({
-        productId: p.id,
-        quantity: Math.max(p.minimumStock - p.currentStock + 5, 5),
+        productId: p.id, name: p.name, unit: p.unit,
+        quantity: Math.ceil(Math.max(p.minimumStock - p.currentStock + 5, 5)),
       }));
     setOrderItems(lowItems);
   }
@@ -229,7 +247,9 @@ export default function OrdersPage() {
     try {
       const payload = {
         supplierId: selectedSupplier,
-        items: orderItems,
+        items: orderItems.map(({ productId, quantity, unitPrice }) => ({
+          productId, quantity, unitPrice: chosen?.prices[productId] ?? unitPrice,
+        })),
         note: note || undefined,
         invoiceNumber: invoiceNumber.trim() || undefined,
       };
@@ -268,6 +288,8 @@ export default function OrdersPage() {
   }
 
   function openNewOrder() {
+    setChosen(null);
+    catalogRequest.current++;
     setEditOrder(null);
     setShowForm(true);
     setOrderItems([]);
@@ -279,9 +301,10 @@ export default function OrdersPage() {
   }
 
   async function openEditOrder(order: Order) {
+    setChosen(null);
     setEditOrder(order);
     setShowForm(true);
-    setOrderItems(order.items.map((item) => ({ productId: item.productId, quantity: item.quantity, unitPrice: item.unitPrice })));
+    setOrderItems(order.items.map((item) => ({ productId: item.productId, name: item.product.name, unit: item.product.unit, quantity: item.quantity, unitPrice: item.unitPrice })));
     setProducts((current) => {
       const known = new Set(current.map((product) => product.id));
       const missing = order.items
@@ -352,7 +375,7 @@ export default function OrdersPage() {
       <div className="max-w-3xl mx-auto pb-24 lg:pb-6">
         <div className="flex items-center justify-between mb-5">
           <h1 className="text-xl font-bold text-gray-900">{t("orders.title", lang)}</h1>
-          <button onClick={openNewOrder}
+          <button aria-label={t("orders.newOrder", lang)} onClick={openNewOrder}
             className="flex items-center gap-2 bg-brand-600 text-white text-sm font-medium px-4 py-2 rounded-lg">
             <Plus className="w-4 h-4" />
             <span className="hidden sm:inline">{t("orders.newOrder", lang)}</span>
@@ -502,12 +525,12 @@ export default function OrdersPage() {
           <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between p-4 border-b">
               <h3 className="font-semibold text-gray-900">{editOrder ? (lang === "sw" ? "Hariri order" : "Edit order") : t("orders.newOrderTitle", lang)}</h3>
-              <button onClick={() => { setShowForm(false); setEditOrder(null); }} className="text-gray-400 min-h-0"><X className="w-5 h-5" /></button>
+              <button aria-label={lang === "sw" ? "Funga" : "Close order form"} onClick={() => { setShowForm(false); setEditOrder(null); }} className="text-gray-400 min-h-0"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-4 space-y-4">
               <div>
                 <label className="text-xs font-medium text-gray-600 mb-1 block">{t("orders.supplierLabel", lang)}</label>
-                <select aria-label={t("orders.supplierLabel", lang)} value={selectedSupplier} onChange={(e) => selectSupplier(e.target.value)}
+                <select aria-label={t("orders.supplierLabel", lang)} value={selectedSupplier} onChange={(e) => { setChosen(null); void selectSupplier(e.target.value); }}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
                   <option value="">{t("orders.selectSupplier", lang)}</option>
                   {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.phone})</option>)}
@@ -530,7 +553,7 @@ export default function OrdersPage() {
                   {products.map((p) => {
                     const inOrder = orderItems.find((i) => i.productId === p.id);
                     return (
-                      <button key={p.id} onClick={() => addItem(p.id)}
+                      <button key={p.id} onClick={() => addItem(p)}
                         className={`text-left p-2 rounded-lg border text-xs transition-all ${inOrder ? "border-brand-400 bg-brand-50" : "border-gray-200 hover:border-brand-300"}`}>
                         <p className="product-name font-medium text-gray-800">{p.name}</p>
                         <p className="text-gray-400">{p.currentStock} {t("orders.remaining", lang)}</p>
@@ -541,7 +564,7 @@ export default function OrdersPage() {
                 {orderItems.length > 0 && (
                   <div className="space-y-2 mt-2">
                     {orderItems.map((item) => {
-                      const p = products.find((pr) => pr.id === item.productId);
+                      const p = item;
                       return (
                         <div key={item.productId} className="flex items-center gap-2 bg-gray-50 rounded-lg p-2">
                           <span className="product-name flex-1 text-xs font-medium text-gray-700">{p?.name}</span>
@@ -549,7 +572,7 @@ export default function OrdersPage() {
                             onChange={(e) => updateItemQty(item.productId, Number(e.target.value))}
                             className="w-16 border border-gray-300 rounded px-2 py-1 text-xs text-center focus:outline-none" />
                           <span className="text-xs text-gray-400">{p?.unit}</span>
-                          <button onClick={() => removeItem(item.productId)} className="text-gray-300 hover:text-red-400 min-h-0">
+                          <button aria-label={(lang === "sw" ? "Ondoa " : "Remove ") + item.name} onClick={() => removeItem(item.productId)} className="text-gray-300 hover:text-red-400 min-h-0">
                             <X className="w-3.5 h-3.5" />
                           </button>
                         </div>
@@ -558,6 +581,18 @@ export default function OrdersPage() {
                   </div>
                 )}
               </div>
+
+              {!editOrder && orderItems.length > 0 && <QuoteComparison key={cartKey} sw={lang === "sw"}
+                lines={orderItems} suppliers={suppliers} onChoose={selection => {
+                  if (!selection) return clearChosen();
+                  setChosen(selection);
+                  void selectSupplier(selection.supplierId);
+                }} />}
+              {chosen && <div role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-900">
+                <strong>{lang === "sw" ? "Bei zilizochaguliwa" : "Selected quote"} · {suppliers.find(s => s.id === chosen.supplierId)?.name}</strong>
+                <p>{lang === "sw" ? "Bidhaa" : "Goods"} · {formatTZS(chosen.total - chosen.delivery)}</p>
+                <p>{lang === "sw" ? "Weka usafiri huu unapopokea bidhaa" : "Enter this delivery cost when receiving stock"} · {formatTZS(chosen.delivery)}</p>
+              </div>}
 
               {selectedSupplier && supplierCatalog.length > 0 && (
                 <div className="rounded-xl border border-brand-100 bg-brand-50/60 p-3">

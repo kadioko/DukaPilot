@@ -176,6 +176,7 @@ function adminTransaction(transaction) {
   return {
     ...publicTransaction(transaction),
     shop: transaction.shop ? {
+      isDemo: transaction.shop.isDemo === true,
       id: transaction.shop.id,
       name: transaction.shop.name,
       ownerName: transaction.shop.user?.name || null,
@@ -183,6 +184,8 @@ function adminTransaction(transaction) {
     } : null,
     providerId: transaction.providerId || null,
     requestKey: transaction.requestKey,
+    adjustmentReason: transaction.kind === "ADJUSTMENT" ? cleanShortText(transaction.metadata?.reason, 500) : null,
+    adjustmentDirection: transaction.kind === "ADJUSTMENT" ? transaction.metadata?.direction : null,
     failureCode: transaction.failureCode || null,
     failureReason: transaction.failureReason || null,
     needsTreasurySettlement,
@@ -451,11 +454,22 @@ function verifySubscriptionTransfer(transaction, provider) {
   }
 }
 
-async function settleSubscriptionRevenue(transactionId) {
-  const transaction = await prisma.merchantWalletTransaction.findUnique({ where: { id: transactionId } });
+const treasuryOutstanding = {
+  kind: "SUBSCRIPTION",
+  status: "COMPLETED",
+  OR: [{ providerId: null }, { providerStatus: null }, { providerStatus: { not: "completed", mode: "insensitive" } }],
+};
+
+async function settleSubscriptionRevenue(transactionId, { operatorRetry = false } = {}) {
+  const transaction = await prisma.merchantWalletTransaction.findUnique({
+    where: { id: transactionId }, include: { shop: { select: { isDemo: true } } },
+  });
   if (!transaction || transaction.kind !== "SUBSCRIPTION" || transaction.status !== "COMPLETED") return transaction;
   if (providerState(transaction.providerStatus) === "completed" && transaction.providerId) return hydrateTransaction(transaction.id);
 
+  if (transaction.shop?.isDemo) return transaction;
+  // An unfunded transfer needs evidence of replenishment before an operator retries it.
+  if (!operatorRetry && providerState(transaction.failureCode) === "insufficient_balance") return transaction;
   requireProviderConfigured();
   const payload = subscriptionTransferPayload(transaction);
   try {
@@ -468,8 +482,8 @@ async function settleSubscriptionRevenue(transactionId) {
     const state = providerState(provider.status);
     const completed = state === "completed";
     const metadata = transaction.metadata && typeof transaction.metadata === "object" ? transaction.metadata : {};
-    await prisma.merchantWalletTransaction.update({
-      where: { id: transaction.id },
+    await prisma.merchantWalletTransaction.updateMany({
+      where: { id: transaction.id, ...treasuryOutstanding },
       data: {
         providerId: provider.id,
         providerStatus: cleanShortText(provider.status, 80) || "review",
@@ -487,8 +501,8 @@ async function settleSubscriptionRevenue(transactionId) {
     return hydrateTransaction(transaction.id);
   } catch (error) {
     const metadata = transaction.metadata && typeof transaction.metadata === "object" ? transaction.metadata : {};
-    await prisma.merchantWalletTransaction.update({
-      where: { id: transaction.id },
+    await prisma.merchantWalletTransaction.updateMany({
+      where: { id: transaction.id, ...treasuryOutstanding },
       data: {
         providerStatus: "review",
         failureCode: cleanShortText(error?.providerCode || error?.code || "TREASURY_SETTLEMENT_REVIEW", 80),
@@ -985,14 +999,16 @@ async function reconcileTransaction(transactionId) {
 // A network response can be lost after nTZS has received a request. Resume
 // with the exact original provider idempotency key so this never creates a
 // second collection or payout. Failed records are intentionally not resumed.
-async function resumeMerchantTransaction(transactionId) {
-  const transaction = await prisma.merchantWalletTransaction.findUnique({ where: { id: transactionId } });
+async function resumeMerchantTransaction(transactionId, options) {
+  const transaction = await prisma.merchantWalletTransaction.findUnique({
+    where: { id: transactionId }, include: { shop: { select: { isDemo: true } } },
+  });
   if (!transaction) throw failure("Wallet transaction not found.", 404, "WALLET_TRANSACTION_NOT_FOUND");
   if (transaction.kind === "SUBSCRIPTION" && transaction.status === "COMPLETED") {
-    return settleSubscriptionRevenue(transaction.id);
+    return settleSubscriptionRevenue(transaction.id, options);
   }
   if (transaction.providerId) return reconcileTransaction(transaction.id);
-  if (!PENDING_STATUSES.has(transaction.status)) return hydrateTransaction(transaction.id);
+  if (transaction.shop?.isDemo || !PENDING_STATUSES.has(transaction.status)) return hydrateTransaction(transaction.id);
   requireProviderConfigured();
 
   if (transaction.kind === "DEPOSIT") {
@@ -1122,6 +1138,7 @@ async function listAdminTransactions({ page = 1, limit = 25, status, kind, searc
   const where = {};
   if (["DEPOSIT", "WITHDRAWAL", "ADJUSTMENT", "SUBSCRIPTION"].includes(String(kind || "").toUpperCase())) where.kind = String(kind).toUpperCase();
   if (["PENDING", "REVIEW", "COMPLETED", "FAILED", "REVERSED", "CANCELLED"].includes(String(status || "").toUpperCase())) where.status = String(status).toUpperCase();
+  if (status === "TREASURY_REVIEW") where.AND = [treasuryOutstanding];
   const query = String(search || "").trim().slice(0, 100);
   if (query) {
     where.OR = [
@@ -1132,7 +1149,7 @@ async function listAdminTransactions({ page = 1, limit = 25, status, kind, searc
   const [transactions, total] = await Promise.all([
     prisma.merchantWalletTransaction.findMany({
       where,
-      include: { shop: { select: { id: true, name: true, user: { select: { name: true, phone: true } } } } },
+      include: { shop: { select: { id: true, name: true, isDemo: true, user: { select: { name: true, phone: true } } } } },
       orderBy: { createdAt: "desc" },
       skip: (safePage - 1) * safeLimit,
       take: safeLimit,
@@ -1143,18 +1160,18 @@ async function listAdminTransactions({ page = 1, limit = 25, status, kind, searc
 }
 
 async function adminOverview() {
-  const [wallets, pending, completedFees, completedSubscriptions] = await Promise.all([
+  const [wallets, pending, completedFees, completedSubscriptions, adjustments] = await Promise.all([
     prisma.merchantWallet.aggregate({ _sum: { balanceTzs: true }, _count: { id: true } }),
     prisma.merchantWalletTransaction.groupBy({ by: ["kind", "status"], where: { status: { in: ["PENDING", "REVIEW"] } }, _sum: { amountTzs: true, totalDebitTzs: true }, _count: { id: true } }),
     prisma.merchantWalletTransaction.aggregate({ where: { kind: "WITHDRAWAL", status: "COMPLETED" }, _sum: { platformFeeTzs: true } }),
     prisma.merchantWalletTransaction.aggregate({
-      where: {
-        kind: "SUBSCRIPTION",
-        status: "COMPLETED",
-        OR: [{ providerId: null }, { providerStatus: { not: "completed" } }],
-      },
+      where: treasuryOutstanding,
       _sum: { amountTzs: true },
       _count: { id: true },
+    }),
+    prisma.merchantWalletEntry.groupBy({
+      by: ["direction"], where: { type: { in: ["ADMIN_ADJUSTMENT_CREDIT", "ADMIN_ADJUSTMENT_DEBIT"] } },
+      _sum: { amountTzs: true },
     }),
   ]);
   let providerBalanceTzs = null;
@@ -1191,6 +1208,8 @@ async function adminOverview() {
     },
     retainedPlatformFeeTzs,
     retainedSubscriptionRevenueTzs,
+    netAdminAdjustmentsTzs: adjustments.reduce((sum, entry) =>
+      sum + (entry.direction === "CREDIT" ? 1 : -1) * (entry._sum.amountTzs || 0), 0),
     provider: {
       balanceTzs: providerBalanceTzs,
       settledExpectedBalanceTzs,
@@ -1251,25 +1270,25 @@ async function createAdminAdjustment({ shopId, userId, direction, amountTzs, rea
   }
 }
 
-async function reconcilePending(limit = 30) {
+async function reconcilePending(limit = 30, { excludeHeld = false } = {}) {
   const take = Math.min(Math.max(Number(limit) || 30, 1), 100);
   const transactions = await prisma.merchantWalletTransaction.findMany({
     where: {
       OR: [
         { status: { in: Array.from(PENDING_STATUSES) }, providerId: { not: null }, kind: { in: ["DEPOSIT", "WITHDRAWAL"] } },
-        {
-          kind: "SUBSCRIPTION",
-          status: "COMPLETED",
-          OR: [{ providerId: null }, { providerStatus: { not: "completed" } }],
-        },
+        excludeHeld ? { AND: [treasuryOutstanding, { OR: [{ failureCode: null }, { failureCode: { not: "insufficient_balance", mode: "insensitive" } }] }] } : treasuryOutstanding,
       ],
     },
     orderBy: { updatedAt: "asc" },
     take,
-    select: { id: true },
+    select: { id: true, kind: true, failureCode: true },
   });
   const results = [];
   for (const transaction of transactions) {
+    if (transaction.kind === "SUBSCRIPTION" && providerState(transaction.failureCode) === "insufficient_balance") {
+      results.push({ id: transaction.id, status: "TREASURY_REVIEW" });
+      continue;
+    }
     try {
       const current = await reconcileTransaction(transaction.id);
       results.push({
@@ -1287,6 +1306,7 @@ async function reconcilePending(limit = 30) {
 
 module.exports = {
   merchantWalletSettings,
+  treasuryOutstanding,
   merchantWalletEnabledForShop,
   platformFeeTzs,
   providerFailure,

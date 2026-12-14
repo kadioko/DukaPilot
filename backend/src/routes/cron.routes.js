@@ -2,8 +2,7 @@ const crypto = require("crypto");
 const router = require("express").Router();
 const { runQuotationReminders } = require("../services/quotationReminder.service");
 const { pruneAssistantHistory } = require("../services/assistantAnalyticsRetention.service");
-const { reconcilePending } = require("../services/merchantWallet.service");
-const { reconcilePendingCheckouts } = require("../controllers/subscriptionCheckout.controller");
+const { runSweep } = require("../services/paymentSweep.service");
 
 function authorized(req, secretName) {
   const secret = process.env[secretName];
@@ -30,9 +29,8 @@ router.post("/assistant-analytics-retention", async (req, res, next) => {
 router.post("/merchant-wallet-reconcile", async (req, res, next) => {
   if (!authorized(req, "MERCHANT_WALLET_RECONCILE_CRON_SECRET")) return res.status(401).json({ error: "Unauthorized cron request" });
   try {
-    const merchantWallet = await reconcilePending(100);
-    const subscriptions = await reconcilePendingCheckouts(100);
-    res.json({ merchantWallet, subscriptions });
+    const result = await runSweep("cron");
+    res.status(result.busy ? 409 : 200).json(result);
   } catch (error) { next(error); }
 });
 

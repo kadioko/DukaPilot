@@ -46,6 +46,10 @@ interface AdminOverview {
     paidShops: number;
     auditLogs: number;
   };
+  merchantMetrics?: {
+    activePaid: number; monthlyPlanValue: number; businesses: number; activated: number; medianMinutes: number | null;
+    nextDay: number; eligibleNext: number; daySeven: number; eligibleSeven: number; converted: number;
+  };
   launchAnalytics?: {
     registrations: number;
     merchantShops: number;
@@ -1592,6 +1596,18 @@ export default function AdminPage() {
                 <MiniMetric label="Payments 7d" value={overview.launchAnalytics?.paymentsConfirmed7d || 0} tone="border-emerald-200 bg-emerald-50 text-emerald-800" />
               </div>
             </section>
+            {overview.merchantMetrics && <section className="space-y-3 rounded-xl border border-gray-200 bg-white p-4">
+              <h2 className="font-bold text-gray-900">Subscription value and merchant activity</h2>
+              <p className="text-sm text-gray-700">{formatTZS(overview.merchantMetrics.monthlyPlanValue)} per month at current plan prices across {overview.merchantMetrics.activePaid} active paid businesses, including extra branch slots.</p>
+              <p className="text-xs text-gray-600">Businesses registered in the last 30 complete Tanzania days. Sales include their branches. Demo accounts are excluded. Each return window includes only businesses old enough to measure.</p>
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
+                <MiniMetric label="First sale" value={overview.merchantMetrics.activated + " / " + overview.merchantMetrics.businesses} tone="border-brand-200 bg-brand-50 text-brand-900" />
+                <MiniMetric label="Median to first sale" value={overview.merchantMetrics.medianMinutes == null ? "—" : overview.merchantMetrics.medianMinutes + " min"} tone="border-gray-200 text-gray-900" />
+                <MiniMetric label="Sold next day" value={overview.merchantMetrics.nextDay + " / " + overview.merchantMetrics.eligibleNext} tone="border-gray-200 text-gray-900" />
+                <MiniMetric label="Sold 7 days later" value={overview.merchantMetrics.daySeven + " / " + overview.merchantMetrics.eligibleSeven} tone="border-gray-200 text-gray-900" />
+                <MiniMetric label="Paid for a plan" value={overview.merchantMetrics.converted + " / " + overview.merchantMetrics.businesses} tone="border-emerald-200 bg-emerald-50 text-emerald-900" />
+              </div>
+            </section>}
             <section className="rounded-xl border border-indigo-200 bg-indigo-50 p-4">
               <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                 <div>

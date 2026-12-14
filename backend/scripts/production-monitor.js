@@ -6,7 +6,7 @@ const LOGIN_PIN = process.env.MONITOR_LOGIN_PIN || "1234";
 const STALE_RAILWAY_API_HOST = ["dukaos", "production.up.railway.app"].join("-");
 
 async function request(url, options = {}) {
-  const response = await fetch(url, options);
+  const response = await fetch(url, { signal: AbortSignal.timeout(15000), ...options });
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json") ? await response.json() : await response.text();
   return { response, payload };
@@ -85,7 +85,7 @@ async function run() {
       headers: { "Content-Type": "application/json", Origin: FRONTEND_URL },
       body: JSON.stringify({ phone: LOGIN_PHONE, pin: LOGIN_PIN }),
     });
-    assert(response.ok, `login expected 2xx, got ${response.status} ${JSON.stringify(payload)}`);
+    assert(response.ok, `login expected 2xx, got ${response.status}`);
     sessionCookie = cookieHeaderFrom(response);
     assert(sessionCookie.includes("dukapilot_token="), "login response missing secure access cookie");
   });

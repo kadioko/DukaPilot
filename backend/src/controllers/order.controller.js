@@ -53,6 +53,9 @@ async function prepareOrder(shop, body) {
     const product = productMap[item.productId];
     const unitPrice = item.unitPrice ?? product.buyingPrice;
     totalAmount += unitPrice * item.quantity;
+    if (item.quantity > 2147483647 || !Number.isSafeInteger(totalAmount) || totalAmount > 2147483647) {
+      throw Object.assign(new Error("Order quantity or total exceeds the supported range"), { status: 400 });
+    }
     return { quantity: item.quantity, unitPrice, productId: item.productId };
   });
   const invoiceNumber = normalizeInvoiceNumber(body.invoiceNumber);

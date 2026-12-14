@@ -93,6 +93,13 @@ function subscriptionPaymentDb(startingBalance = 20000) {
         return [...transactions.values()].find((item) => item.id === where.id) || null;
       },
       findMany: async () => [...transactions.values()].map(({ id }) => ({ id })),
+      updateMany: async ({ where, data }) => {
+        const record = [...transactions.values()].find((item) => item.id === where.id);
+        if (!record || record.kind !== where.kind || record.status !== where.status) return { count: 0 };
+        if (where.OR && record.providerId && record.providerStatus === "completed") return { count: 0 };
+        Object.assign(record, data);
+        return { count: 1 };
+      },
       create: async ({ data }) => {
         const record = { id: `subscription-transaction-${transactions.size + 1}`, createdAt: new Date(), ...data };
         transactions.set(data.requestKey, record);
@@ -897,4 +904,108 @@ test("a stale pending reconciliation cannot overwrite a completed withdrawal", a
     ntzs.request = originalRequest;
     restore();
   }
+});
+
+test("insufficient pool balance blocks scheduled and merchant retries until an explicit operator retry", async () => {
+  const restore = merchantEnvironment();
+  const state = subscriptionPaymentDb();
+  const originalRequest = ntzs.request;
+  const record = { id: "held", kind: "SUBSCRIPTION", status: "COMPLETED", amountTzs: 15000,
+    failureCode: "insufficient_balance", providerStatus: "review" };
+  state.transactions.set("held", record);
+  let calls = 0;
+  try {
+    ntzs.request = async () => { calls++; return { id: "provider-1", status: "completed", amountTzs: 15000 }; };
+    const wallet = loadWallet(state.prisma);
+    assert.equal((await wallet.reconcilePending()).results[0].status, "TREASURY_REVIEW");
+    await wallet.resumeMerchantTransaction("held");
+    assert.equal(calls, 0);
+    await wallet.resumeMerchantTransaction("held", { operatorRetry: true });
+    assert.equal(calls, 1);
+    assert.equal(record.providerStatus, "completed");
+    assert.equal(state.entries.size, 0);
+  } finally {
+    ntzs.request = originalRequest;
+    restore();
+  }
+});
+
+test("a late provider error cannot reopen a confirmed treasury transfer", async () => {
+  const restore = merchantEnvironment();
+  const state = subscriptionPaymentDb();
+  const originalRequest = ntzs.request;
+  const record = { id: "race", kind: "SUBSCRIPTION", status: "COMPLETED", amountTzs: 15000 };
+  state.transactions.set(record.id, record);
+  let rejectFirst;
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  try {
+    ntzs.request = async () => new Promise((resolve, reject) => { rejectFirst = reject; started(); });
+    const wallet = loadWallet(state.prisma);
+    const slow = wallet.settleSubscriptionRevenue(record.id);
+    await waiting;
+    ntzs.request = async () => ({ id: "transfer-1", status: "completed", amountTzs: 15000 });
+    await wallet.settleSubscriptionRevenue(record.id);
+    rejectFirst(new Error("late failure"));
+    await slow;
+    assert.equal(record.providerStatus, "completed");
+    assert.equal(record.providerId, "transfer-1");
+    assert.equal(record.failureCode, null);
+  } finally {
+    ntzs.request = originalRequest;
+    restore();
+  }
+});
+
+test("recovery never initiates a payment for a demo shop", async () => {
+  const restore = merchantEnvironment();
+  const state = subscriptionPaymentDb();
+  const originalRequest = ntzs.request;
+  let calls = 0;
+  try {
+    ntzs.request = async () => { calls++; throw new Error("unexpected provider call"); };
+    const wallet = loadWallet(state.prisma);
+    for (const kind of ["SUBSCRIPTION", "WITHDRAWAL", "DEPOSIT"]) {
+      state.transactions.set(kind, { id: kind, kind, shop: { isDemo: true }, amountTzs: 15000,
+        status: kind === "SUBSCRIPTION" ? "COMPLETED" : "PENDING" });
+      await wallet.resumeMerchantTransaction(kind, { operatorRetry: true });
+    }
+    assert.equal(calls, 0);
+  } finally {
+    ntzs.request = originalRequest;
+    restore();
+  }
+});
+
+test("operator confirmation cannot bypass the pool check on a held subscription", async () => {
+  const state = subscriptionPaymentDb();
+  const transaction = {
+    id: "unfunded", kind: "SUBSCRIPTION", status: "COMPLETED", amountTzs: 15000,
+    providerStatus: "review", failureCode: "insufficient_balance",
+  };
+  state.transactions.set(transaction.id, transaction);
+  const wallet = loadWallet(state.prisma);
+  const controllerPath = require.resolve("../src/controllers/merchantWallet.controller");
+  delete require.cache[controllerPath];
+  const controller = require(controllerPath);
+  let retries = 0;
+  wallet.resumeMerchantTransaction = async (id, options) => {
+    retries++;
+    assert.equal(id, transaction.id);
+    assert.equal(options.operatorRetry, true);
+    return transaction;
+  };
+  try {
+    for (const [balanceTzs, withinPendingSettlementRange, expected] of [
+      [null, false, 409], [1000, false, 409], [20000, false, 409], [10000, true, 409], [15000, true, 200],
+    ]) {
+      wallet.adminOverview = async () => ({ provider: { balanceTzs, withinPendingSettlementRange } });
+      let status = 200;
+      await controller.adminReconcile({ params: { id: transaction.id }, body: { confirmFunds: true } }, {
+        status(value) { status = value; return this; }, json() {},
+      }, error => { throw error; });
+      assert.equal(status, expected);
+      assert.equal(retries, expected === 200 ? 1 : 0);
+    }
+  } finally { delete require.cache[controllerPath]; }
 });

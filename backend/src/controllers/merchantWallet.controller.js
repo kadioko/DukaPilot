@@ -18,11 +18,21 @@ function pageValue(value, fallback, maximum) {
 }
 
 async function merchantShopId(req) {
-  return getBillingShopIdForUser(req.user);
+  const id = await getBillingShopIdForUser(req.user);
+  const shop = await prisma.shop.findUnique({ where: { id }, select: { isDemo: true } });
+  if (!shop) throw Object.assign(new Error("Business not found."), { status: 404 });
+  if (shop.isDemo) throw Object.assign(new Error("Live wallet actions are unavailable in demo accounts."), { status: 403 });
+  return id;
 }
 
 const overview = asyncHandler(async (req, res) => {
-  const shopId = await merchantShopId(req);
+  const shopId = await getBillingShopIdForUser(req.user);
+  const shop = await prisma.shop.findUnique({ where: { id: shopId }, select: { isDemo: true } });
+  if (shop?.isDemo) return res.json({
+    config: { enabled: false, subscriptionSettlementEnabled: false, demo: true },
+    wallet: { balanceTzs: 0, pendingDepositTzs: 0, pendingWithdrawalTzs: 0 },
+    transactions: [], pagination: { page: 1, totalPages: 1, total: 0 },
+  });
   const data = await wallet.merchantWalletOverview(shopId, {
     page: pageValue(req.query.page, 1, 100000),
     limit: pageValue(req.query.limit, 20, 50),
@@ -124,7 +134,9 @@ const reconcileOwn = asyncHandler(async (req, res) => {
 });
 
 const adminSummary = asyncHandler(async (_req, res) => {
-  res.json(await wallet.adminOverview());
+  const { sweepHealth } = require("../services/paymentSweep.service");
+  const [overview, sweeps] = await Promise.all([wallet.adminOverview(), sweepHealth()]);
+  res.json({ ...overview, sweeps });
 });
 
 const adminTransactions = asyncHandler(async (req, res) => {
@@ -140,21 +152,33 @@ const adminTransactions = asyncHandler(async (req, res) => {
 const adminReconcile = asyncHandler(async (req, res) => {
   const transaction = await prisma.merchantWalletTransaction.findUnique({ where: { id: req.params.id } });
   if (!transaction) return res.status(404).json({ error: "Wallet transaction not found." });
-  const current = await wallet.resumeMerchantTransaction(transaction.id);
+  const operatorRetry = transaction.kind === "SUBSCRIPTION" && transaction.failureCode?.toLowerCase() === "insufficient_balance";
+  if (operatorRetry) {
+    if (req.body?.confirmFunds !== true) return res.status(409).json({ error: "Confirm provider funds before retrying." });
+    const { provider } = await wallet.adminOverview();
+    if (!provider.withinPendingSettlementRange || provider.balanceTzs < transaction.amountTzs) {
+      return res.status(409).json({ error: "Verify the pooled balance against the ledger before retrying." });
+    }
+  }
+  const current = await wallet.resumeMerchantTransaction(transaction.id, { operatorRetry });
   req.audit = { action: "admin.merchant_wallet.reconcile", resourceType: "merchant_wallet_transaction", resourceId: transaction.id, metadata: { status: current?.status || transaction.status } };
-  res.json({ transaction: wallet.publicTransaction(current || transaction) });
+  res.json({ transaction: wallet.adminTransaction(current || transaction) });
 });
 
 const adminReconcilePending = asyncHandler(async (req, res) => {
-  const result = await wallet.reconcilePending(req.body.limit);
+  const { runSweep, summarize } = require("../services/paymentSweep.service");
+  const result = await runSweep("admin", async () => summarize([await wallet.reconcilePending(req.body.limit)]));
+  if (result.busy) return res.status(409).json({ error: "A payment check is in progress." });
   req.audit = { action: "admin.merchant_wallet.reconcilePending", resourceType: "merchant_wallet", metadata: { checked: result.checked } };
   res.json(result);
 });
 
 const adminAdjustment = asyncHandler(async (req, res) => {
   const shopId = String(req.body.shopId || "").trim();
-  const shop = await prisma.shop.findFirst({ where: { id: shopId, parentShopId: null }, select: { id: true, name: true } });
+  const shop = await prisma.shop.findFirst({ where: { id: shopId, parentShopId: null }, select: { id: true, name: true, isDemo: true } });
+  if (shop?.isDemo) return res.status(403).json({ error: "Demo accounts cannot receive live wallet adjustments." });
   if (!shop) return res.status(404).json({ error: "Main business not found." });
+  if (!req.body.requestKey) return res.status(400).json({ error: "A retry key is required for an adjustment." });
   const transaction = await wallet.createAdminAdjustment({
     shopId: shop.id,
     userId: req.user.userId,

@@ -1,0 +1,85 @@
+"use client";
+
+import { useState } from "react";
+import { CurrencyInput } from "@/components/ui/CurrencyInput";
+import { formatTZS } from "@/lib/api";
+
+type Quote = { prices: Record<string, string>; delivery: string };
+export type Selection = { supplierId: string; prices: Record<string, number>; delivery: number; total: number };
+type Props = {
+  sw: boolean;
+  suppliers: { id: string; name: string }[];
+  lines: { productId: string; name: string; quantity: number; unit: string }[];
+  onChoose: (selection: Selection | null) => void;
+};
+
+const inputClass = "mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900";
+
+export default function QuoteComparison({ sw, suppliers, lines, onChoose }: Props) {
+  const [quotes, setQuotes] = useState<Record<string, Quote>>({});
+  const [supplierId, setSupplierId] = useState("");
+  const [copy, setCopy] = useState<"ready" | "done" | "manual">("ready");
+  const request = [
+    sw ? "Ombi la bei" : "Request for quotation",
+    ...lines.map(line => "• " + line.name + " × " + line.quantity + " " + line.unit),
+    sw ? "Tafadhali taja bei kwa kila kipimo, gharama ya usafiri, muda wa kuleta na masharti ya malipo. Hili ni ombi la bei tu."
+       : "Please quote unit prices, delivery cost, lead time and payment terms. This is a price enquiry only.",
+  ].join("\n");
+  const active = quotes[supplierId] || { prices: {}, delivery: "" };
+  function update(next: Quote) {
+    onChoose(null);
+    setQuotes(previous => ({ ...previous, [supplierId]: next }));
+  }
+  const ranked = suppliers.flatMap(supplier => {
+    const quote = quotes[supplier.id];
+    if (!quote || !quote.delivery || !lines.every(line => Number(quote.prices[line.productId]) > 0)) return [];
+    const delivery = Number(quote.delivery);
+    const prices = Object.fromEntries(lines.map(line => [line.productId, Number(quote.prices[line.productId])]));
+    const total = lines.reduce((sum, line) => sum + prices[line.productId] * line.quantity, delivery);
+    if (!Number.isSafeInteger(total) || total > 2147483647) return [];
+    return [{ supplier, selection: { supplierId: supplier.id, delivery, prices, total } }];
+  }).sort((a, b) => a.selection.total - b.selection.total);
+
+  return (
+    <details className="rounded-xl border border-brand-200 bg-brand-50/60 p-3 text-sm text-gray-800">
+      <summary className="cursor-pointer font-semibold text-brand-800">{sw ? "Omba na linganisha bei" : "Request and compare quotes"}</summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-xs">{sw ? "Bei zinabaki hapa hadi ufunge fomu au ubadilishe bidhaa au idadi. Hakuna ujumbe unaotumwa." : "Quotes clear when you close this form or change the items or quantities. No message is sent."}</p>
+        <textarea readOnly aria-label={sw ? "Ombi la bei" : "Quote request"} rows={5} className={inputClass} value={request} onFocus={event => event.target.select()} />
+        <button type="button" className="font-semibold text-brand-800 underline" onClick={async () => {
+          try { await navigator.clipboard.writeText(request); setCopy("done"); } catch { setCopy("manual"); }
+        }}>{sw ? "Nakili ombi" : "Copy request"}</button>
+        {copy !== "ready" && <p role="status">{copy === "done" ? (sw ? "Imenakiliwa" : "Copied") : (sw ? "Chagua na unakili maandishi hapo juu." : "Select and copy the text above.")}</p>}
+        <label className="block">{sw ? "Bei kutoka kwa" : "Quote from"}
+          <select value={supplierId} onChange={event => setSupplierId(event.target.value)} className={inputClass}>
+            <option value="">{sw ? "Chagua msambazaji" : "Choose a supplier"}</option>
+            {suppliers.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+        {supplierId && <>
+          {lines.map(line => <label key={line.productId} className="block break-words">
+            {line.name} · {sw ? "Bei kwa" : "Price per"} {line.unit} (TZS)
+            <CurrencyInput className={inputClass} value={active.prices[line.productId] || ""} onChange={value => update({
+              ...active, prices: { ...active.prices, [line.productId]: value },
+            })} />
+          </label>)}
+          <label className="block">{sw ? "Usafiri (TZS)" : "Delivery (TZS)"}
+            <CurrencyInput className={inputClass} value={active.delivery} onChange={delivery => update({ ...active, delivery })} />
+          </label>
+          {!ranked.some(row => row.supplier.id === supplierId) && <p className="text-xs text-gray-700">
+            {sw ? "Weka bei zote na usafiri (0 ikiwa bure). Jumla isizidi TZS 2,147,483,647." : "Enter all unit prices and delivery (0 if free). Maximum total TZS 2,147,483,647."}
+          </p>}
+        </>}
+        {ranked.length > 0 && <div className="divide-y divide-gray-200 rounded-lg bg-white px-3">
+          <p className="py-2 font-semibold">{sw ? "Jumla pamoja na usafiri" : "Total including delivery"}</p>
+          {ranked.map(({ supplier, selection }) => <div className="flex flex-wrap items-center justify-between gap-2 py-2" key={supplier.id}>
+            <div className="min-w-0 break-words"><p>{supplier.name}</p><strong>{formatTZS(selection.total)}</strong></div>
+            <button type="button" className="rounded-lg border border-brand-300 px-3 font-semibold text-brand-800"
+              aria-label={(sw ? "Tumia bei ya " : "Use quote from ") + supplier.name}
+              onClick={() => onChoose(selection)}>{sw ? "Tumia bei" : "Use quote"}</button>
+          </div>)}
+        </div>}
+      </div>
+    </details>
+  );
+}

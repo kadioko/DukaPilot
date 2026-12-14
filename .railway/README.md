@@ -6,7 +6,7 @@ the existing backend configuration and must be planned before each apply.
 
 ## Migration status
 
-The old `backend/railway.toml` is still in use. On 2026-12-07 the new settings
+The legacy `backend/railway.toml` still controls deployments. On 2026-12-07 the new settings
 were applied and Railway redeployed successfully, but the migration is not
 complete: a subsequent IaC plan still reports the builder as `DOCKERFILE` while
 the service API reports `NIXPACKS`. Do not remove the old file or repeatedly
@@ -21,6 +21,17 @@ generated IaC omitted that policy, and applying it reset the service setting to
 10 retries. The IaC now specifies the intended policy and the service API
 confirmed five retries after the second apply. Verify the effective deployment
 settings as well as the service settings after every apply and deployment.
+
+## 2026-12-14 review
+
+The local partial now enables GitHub checks and clears the custom build
+command. The Dockerfile runs `npm ci` and the startup script deploys migrations.
+The read-only plan showed two changes, zero additions and zero deletions.
+It has not been applied. Keep the auto-detected TOML in place through staging.
+Compare the effective deployment with the plan after cutover, especially
+the builder and startup command. Wait for green CI on the candidate revision.
+A new payment worker is a separate opt-in service outside this partial.
+See [operator instructions](../docs/RELIABILITY_AND_RECONCILIATION.md).
 
 ## Safe rollout
 

@@ -151,6 +151,12 @@ const receive = asyncHandler(async (req, res) => {
     : Number(req.body.paidAtReceipt);
   const paymentReference = String(req.body.paymentReference || "").trim() || null;
   const receivedAt = parseDate(req.body.receivedAt);
+  const due = req.body.paymentDueDate ?? "";
+  const paymentDueDate = due ? new Date(due + "T00:00:00Z") : null;
+  if (typeof due !== "string" || (paymentDueDate && (!/^\d{4}-\d\d-\d\d$/.test(due)
+    || !Number.isFinite(+paymentDueDate) || paymentDueDate.toISOString().slice(0, 10) !== due))) {
+    return res.status(400).json({ error: "Choose a valid invoice due date." });
+  }
 
   if (!["DIRECT", "TOTAL_ESTIMATE"].includes(allocationMode)) return res.status(400).json({ error: "Choose a valid cost allocation mode" });
   if (!items) return res.status(400).json({ error: estimatedTotalMode ? "Add each grocery item once with a whole quantity" : "Add each product once with a whole quantity and unit buying cost" });
@@ -169,7 +175,7 @@ const receive = asyncHandler(async (req, res) => {
       allocationMode, totalGroceryBill: estimatedTotalMode ? totalGroceryBill : null,
       supplierId, sourceOrderId, invoiceNumber, note, transportCost, otherCost,
       paymentMethod, ...(!legacy ? { paidAtReceipt: requestedPaidAtReceipt, paymentReference } : {}),
-      receivedAt: date, items: hashItems,
+      receivedAt: date, items: hashItems, ...(due ? { paymentDueDate: due } : {}),
     })).digest("hex");
   }
   // A server-generated timestamp must not change the retry fingerprint. Older
@@ -234,6 +240,7 @@ const receive = asyncHandler(async (req, res) => {
     const paidAtReceipt = requestedPaidAtReceipt === null ? totalLandedCost : requestedPaidAtReceipt;
     if (!Number.isInteger(paidAtReceipt) || paidAtReceipt < 0 || paidAtReceipt > totalLandedCost) throw Object.assign(new Error("Amount paid now must be a whole TZS amount between 0 and the receipt total"), { status: 400 });
     if (paymentMethod === "CREDIT" && paidAtReceipt > 0) throw Object.assign(new Error("Choose a payment method for the amount paid now, or set it to 0 for supplier credit"), { status: 400 });
+    if (paymentDueDate && (!receiptSupplierId || paidAtReceipt >= totalLandedCost)) throw Object.assign(new Error("A due date requires a supplier and an unpaid balance."), { status: 400 });
     const effectivePaymentMethod = paidAtReceipt === 0 ? "CREDIT" : paymentMethod;
     const cashSession = paidAtReceipt > 0 && effectivePaymentMethod === "CASH" ? await findOpenCashSession(tx, shopId, req.user) : null;
     if (paidAtReceipt > 0 && effectivePaymentMethod === "CASH" && !cashSession) {
@@ -247,6 +254,7 @@ const receive = asyncHandler(async (req, res) => {
         supplierId: receiptSupplierId,
         sourceOrderId,
         invoiceNumber,
+        paymentDueDate,
         paymentMethod: effectivePaymentMethod,
         paidAtReceipt,
         paymentReference,

@@ -104,7 +104,7 @@ const list = asyncHandler(async (req, res) => {
       FROM "supplier_credits" c JOIN "supplier_credit_lines" cl ON cl."supplierCreditId" = c."id"
       WHERE c."shopId" = $1 GROUP BY c."stockReceiptId"
     ), receipt_balances AS (
-      SELECT sr."supplierId", sr."id", sr."receivedAt",
+      SELECT sr."supplierId", sr."id", sr."receivedAt", sr."paymentDueDate",
         sr."totalLandedCost" - COALESCE(pc."correctedAmount", sr."paidAtReceipt") - COALESCE(pt.amount, 0) - COALESCE(ct.amount, 0) AS balance
       FROM "stock_receipts" sr
       LEFT JOIN payment_totals pt ON pt."stockReceiptId" = sr."id"
@@ -126,13 +126,15 @@ const list = asyncHandler(async (req, res) => {
       COALESCE(SUM(CASE WHEN rb.balance > 0 AND rb."receivedAt" < CURRENT_TIMESTAMP - INTERVAL '30 days' AND rb."receivedAt" >= CURRENT_TIMESTAMP - INTERVAL '60 days' THEN rb.balance ELSE 0 END), 0)::bigint AS "days31To60",
       COALESCE(SUM(CASE WHEN rb.balance > 0 AND rb."receivedAt" < CURRENT_TIMESTAMP - INTERVAL '60 days' AND rb."receivedAt" >= CURRENT_TIMESTAMP - INTERVAL '90 days' THEN rb.balance ELSE 0 END), 0)::bigint AS "days61To90",
       COALESCE(SUM(CASE WHEN rb.balance > 0 AND rb."receivedAt" < CURRENT_TIMESTAMP - INTERVAL '90 days' THEN rb.balance ELSE 0 END), 0)::bigint AS "over90",
+      COALESCE(SUM(rb.balance) FILTER (WHERE rb.balance > 0 AND rb."paymentDueDate" < (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Dar_es_Salaam')::date), 0)::bigint AS "overdue",
+      COALESCE(SUM(-rb.balance) FILTER (WHERE rb.balance < 0), 0)::bigint AS "creditAvailable",
       COUNT(rb.id)::int AS "receiptCount"
     FROM (SELECT DISTINCT "supplierId" FROM "stock_receipts" WHERE "shopId" = $1 AND "supplierId" IS NOT NULL) seen
     JOIN "suppliers" s ON s."id" = seen."supplierId"
     LEFT JOIN receipt_balances rb ON rb."supplierId" = s."id"
     WHERE TRUE ${searchClause}
     GROUP BY s."id", s."name", s."phone"
-    ORDER BY SUM(rb.balance) DESC, s."name" ASC
+    ORDER BY "overdue" DESC, SUM(rb.balance) DESC, s."name" ASC, s."id" ASC
     LIMIT $${parameters.length - 1} OFFSET $${parameters.length}`, ...parameters);
   const countParameters = search ? [shopId, `%${search}%`] : [shopId];
   const countSearch = search ? 'AND (s."name" ILIKE $2 OR s."phone" ILIKE $2)' : "";
@@ -140,7 +142,7 @@ const list = asyncHandler(async (req, res) => {
     SELECT COUNT(DISTINCT sr."supplierId")::int AS total
     FROM "stock_receipts" sr JOIN "suppliers" s ON s."id" = sr."supplierId"
     WHERE sr."shopId" = $1 AND sr."supplierId" IS NOT NULL ${countSearch}`, ...countParameters);
-  res.json({ suppliers: rows.map((row) => ({ ...row, balance: Number(row.balance), current: Number(row.current), days31To60: Number(row.days31To60), days61To90: Number(row.days61To90), over90: Number(row.over90), receiptCount: Number(row.receiptCount) })), pagination: { page, limit, total: Number(countRows[0]?.total || 0), totalPages: Math.ceil(Number(countRows[0]?.total || 0) / limit) } });
+  res.json({ suppliers: rows.map((row) => ({ ...row, overdue: Number(row.overdue || 0), creditAvailable: Number(row.creditAvailable || 0), balance: Number(row.balance), current: Number(row.current), days31To60: Number(row.days31To60), days61To90: Number(row.days61To90), over90: Number(row.over90), receiptCount: Number(row.receiptCount) })), pagination: { page, limit, total: Number(countRows[0]?.total || 0), totalPages: Math.ceil(Number(countRows[0]?.total || 0) / limit) } });
 });
 
 const receipts = asyncHandler(async (req, res) => {
@@ -150,7 +152,7 @@ const receipts = asyncHandler(async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
   const where = { shopId, supplierId };
   const [rows, total] = await Promise.all([
-    prisma.stockReceipt.findMany({ where, include: includeReceiptLedger(), orderBy: { receivedAt: "desc" }, skip: (page - 1) * limit, take: limit }),
+    prisma.stockReceipt.findMany({ where, include: includeReceiptLedger(), orderBy: [{ receivedAt: "desc" }, { id: "desc" }], skip: (page - 1) * limit, take: limit }),
     prisma.stockReceipt.count({ where }),
   ]);
   res.json({ receipts: rows.map((receipt) => ({ ...receipt, balance: balanceOf(receipt) })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
@@ -251,7 +253,7 @@ const recordPayment = asyncHandler(async (req, res) => {
   const allocations = Array.isArray(req.body.allocations) ? req.body.allocations.map((item) => ({ stockReceiptId: String(item.stockReceiptId || ""), amount: positiveInteger(item.amount) })) : [];
   if (!key) return res.status(400).json({ error: "A valid payment retry key is required" });
   if (!METHODS.has(method)) return res.status(400).json({ error: "Choose a valid payment method" });
-  if (!amount || !allocations.length || allocations.some((item) => !item.stockReceiptId || !item.amount) || sum(allocations) !== amount) return res.status(400).json({ error: "Payment amount must equal the positive whole-TZS allocations" });
+  if (!amount || amount > 2147483647 || !allocations.length || allocations.some((item) => !item.stockReceiptId || !item.amount) || sum(allocations) !== amount) return res.status(400).json({ error: "Payment amount must equal the positive whole-TZS allocations" });
   if (new Set(allocations.map((item) => item.stockReceiptId)).size !== allocations.length) return res.status(400).json({ error: "Allocate to each receipt only once" });
   const paymentReference = String(req.body.paymentReference || "").trim() || null;
   const note = String(req.body.note || "").trim() || null;
@@ -275,7 +277,7 @@ const recordPayment = asyncHandler(async (req, res) => {
       let supplierId = null;
       for (const allocation of normalizedAllocations) {
         const row = balances.get(allocation.stockReceiptId);
-        if (supplierId && supplierId !== row.receipt.supplierId) throw error("A supplier payment can only be allocated to one supplier", 400);
+        if (!row.receipt.supplierId || (supplierId && supplierId !== row.receipt.supplierId)) throw error("A supplier payment can only be allocated to one supplier", 400);
         supplierId = row.receipt.supplierId;
         if (row.balance <= 0 || allocation.amount > row.balance) throw error("An allocation exceeds the outstanding balance on a receipt", 409);
       }

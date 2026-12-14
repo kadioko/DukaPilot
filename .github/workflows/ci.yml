@@ -72,6 +72,27 @@ jobs:
       - run: npm ci
       - run: npx prisma migrate deploy
       - run: npm run test:postgres-integrity
+      - name: Verify a disposable PostgreSQL restore
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$POSTGRES_CONTAINER" bash -se <<'DRILL'
+          set -euo pipefail
+          createdb -U postgres restore_check
+          pg_dump -U postgres -Fc dukapilot_test | pg_restore -U postgres --exit-on-error -d restore_check
+          snapshot() {
+            psql -U postgres -XAt -v ON_ERROR_STOP=1 -d "$1" -c '
+              SELECT (SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL),
+                     (SELECT count(*) FROM shops),
+                     (SELECT count(*) FROM payment_sweeps),
+                     (SELECT count(*) FROM merchant_wallet_transactions)'
+          }
+          original=$(snapshot dukapilot_test)
+          restored=$(snapshot restore_check)
+          test "$original" = "$restored"
+          echo "Restored migration, shop, sweep and transaction counts verified"
+          DRILL
 
   frontend-typecheck:
     runs-on: ubuntu-latest
@@ -135,10 +156,12 @@ jobs:
   npm-audit:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         project:
           - backend
           - frontend
+          - .railway
     defaults:
       run:
         working-directory: ${{ matrix.project }}
