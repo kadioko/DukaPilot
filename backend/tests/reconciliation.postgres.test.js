@@ -260,3 +260,42 @@ test("manual journal balances by branch, locks dates and preserves reversal hist
   assert.equal((await report(owner, { day: correction.day })).profit, 1000);
   assert.equal((await report(owner, { day: correction.day })).entries.length, 5);
 });
+
+test("a verified billing report closes atomically, and a duplicate or stale report never extends twice", async () => {
+  const { adminRecordPayment } = require("../src/controllers/subscription.controller");
+  const { getAllReports, getMyReports } = require("../src/controllers/report.controller");
+  const createShop = () => db.shop.create({ data: { user: { create: { name: "Merchant", phone: randomUUID(), pin: "test" } },
+    name: "Billing test", location: "TZ", referralCode: randomUUID() } });
+  const owner = await createShop();
+  const shopId = owner.id;
+  const other = await createShop();
+  const makeReport = () => db.report.create({ data: { userId: owner.userId, type: "BILLING", title: "Payment", description: "Receipt" } });
+  const report = await makeReport();
+  const reference = randomUUID();
+  const admin = { userId: randomUUID(), role: "ADMIN" };
+  const record = (overrides = {}, target = shopId) => invoke(
+    (req, res, next) => adminRecordPayment({ ...req, params: { shopId: target } }, res, next),
+    admin, { plan: "BASIC", amount: 15000, months: 1, method: "BANK", reference, sourceReportId: report.id, ...overrides });
+  assert.equal((await record({}, other.id)).code, 409);
+  assert.equal((await record({ reference: "REPORT-123456" })).code, 400);
+  assert.equal((await record({ kind: "invalid" })).code, 400);
+  assert.equal((await db.report.findUnique({ where: { id: report.id } })).status, "OPEN");
+  const paid = await record();
+  assert.equal(paid.code, 201);
+  const replay = await record();
+  assert.equal(replay.data.reused, true);
+  assert.deepEqual(replay.data.shop.subscriptionEndsAt, paid.data.shop.subscriptionEndsAt);
+  const stale = await makeReport();
+  await db.report.update({ where: { id: stale.id }, data: { status: "RESOLVED" } });
+  assert.equal((await record({ sourceReportId: stale.id, reference: randomUUID() })).code, 409);
+  const another = await makeReport();
+  assert.equal((await record({ sourceReportId: another.id, reference: reference.toUpperCase() })).data.reused, true);
+  assert.equal(await db.subscriptionPayment.count({ where: { shopId } }), 1);
+  const reports = (await invoke(getAllReports, admin, {}, null, { userId: owner.userId })).data.reports;
+  assert.equal(reports.find(r => r.id === another.id).status, "OPEN");
+  const closed = reports.find(r => r.id === report.id);
+  assert.equal(closed.status, "RESOLVED");
+  assert.equal(closed.user.shop.subscriptionPayments[0].sourceReportId, report.id);
+  const mine = (await invoke(getMyReports, owner)).data.reports;
+  assert.equal(mine[0].user.shop.subscriptionPayments, undefined);
+});

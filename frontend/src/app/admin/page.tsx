@@ -586,6 +586,7 @@ export default function AdminPage() {
   const [referralRecoveryMessage, setReferralRecoveryMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [updatingSupplier, setUpdatingSupplier] = useState<string | null>(null);
   const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, string>>({});
+  const [reviewingReport, setReviewingReport] = useState<Report | null>(null);
   const [billingDrafts, setBillingDrafts] = useState<Record<string, BillingDraft>>({});
   const [billingFeedback, setBillingFeedback] = useState<Record<string, BillingFeedback>>({});
   const [supplierNotes, setSupplierNotes] = useState<Record<string, string>>({});
@@ -1114,6 +1115,7 @@ export default function AdminPage() {
   async function handleRecordPayment(shop: Subscription, plan?: "BASIC" | "PRO", customDraft?: BillingDraft) {
     const draft = customDraft || (plan ? defaultBillingDraft(plan) : billingDraftFor(shop));
     const selectedPlan = plan || draft.plan;
+    const sourceReportId = reviewingReport?.user?.shop?.id === shop.id ? reviewingReport.id : undefined;
     let reference = draft.reference.trim();
     if (!reference) {
       setBillingFeedback((prev) => ({
@@ -1122,24 +1124,35 @@ export default function AdminPage() {
       }));
       return;
     }
+    if (!Number.isInteger(Number(draft.amount)) || Number(draft.amount) <= 0) {
+      setBillingFeedback(prev => ({ ...prev, [shop.id]: { tone: "error", message: "Enter the amount shown on the receipt." } }));
+      return;
+    }
+    if (sourceReportId && !window.confirm(`Confirm a new payment of TZS ${draft.amount} for ${shop.name} with reference ${reference}? This updates access and closes the billing report. If already paid, cancel and resolve without renewal.`)) return;
     setUpdatingSub(shop.id);
     setBillingFeedback((prev) => ({ ...prev, [shop.id]: { tone: "success", message: "" } }));
     try {
       const data = await api.post<{ message?: string; reused?: boolean; shop: Subscription }>(`/subscription/admin/${shop.id}/payments`, {
         plan: selectedPlan,
+        sourceReportId,
         kind: draft.kind || "RENEWAL",
         extraBranches: selectedPlan === "PRO" ? Number(draft.extraBranches ?? shop.additionalBranchSlots ?? 0) : 0,
         months: Number(draft.months) || 1,
-        amount: Number(draft.amount) || (selectedPlan === "PRO" ? 35000 : 15000),
+        amount: Number(draft.amount),
         method: draft.method || "MPESA",
         reference,
         note: draft.note.trim() || "Marked paid by admin",
       });
+      if (sourceReportId) {
+        if (!data.reused) setReviewingReport(null);
+        Promise.all([refreshReports(), api.get<OperationsSummary>("/admin/operations-summary").then(setOperationsSummary)])
+          .catch(() => setSectionErrors(prev => ({ ...prev, reports: "Refresh billing reports before reviewing another payment." })));
+      }
       await refreshSubscriptions();
       setBillingDrafts((prev) => ({ ...prev, [shop.id]: defaultBillingDraft(selectedPlan) }));
       setBillingFeedback((prev) => ({
         ...prev,
-        [shop.id]: { tone: "success", message: data.reused ? "That payment reference was already recorded. The subscription is active." : `${shop.name} is now active on ${selectedPlan}.` },
+        [shop.id]: { tone: "success", message: data.reused ? "A payment with this reference or report was already recorded. No time was added. Check the payment history." : `${shop.name} is now active on ${selectedPlan}.` },
       }));
     } catch (err) {
       setBillingFeedback((prev) => ({ ...prev, [shop.id]: { tone: "error", message: err instanceof Error ? err.message : "Could not record this payment." } }));
@@ -1149,6 +1162,7 @@ export default function AdminPage() {
   }
 
   function reviewPayment(report: Report) {
+    setReviewingReport(report);
     const search = report.user?.phone || report.user?.shop?.name || "";
     setTab("subscriptions");
     setSubFilter("ALL");
@@ -1359,6 +1373,7 @@ export default function AdminPage() {
               key={t.id}
               type="button"
               onClick={() => {
+                setReviewingReport(null);
                 setTab(t.id);
               }}
               className={`min-h-11 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -1371,7 +1386,7 @@ export default function AdminPage() {
           </div>
           <label className="flex items-center gap-2 text-xs font-semibold text-gray-600">
             <span>{sw ? "Zana zaidi" : "More tools"}</span>
-            <select value={moreTabs.some((item) => item.id === tab) ? tab : ""} onChange={(event) => { const next = event.target.value as Tab; setTab(next); if (next === "sms" && !smsMonitoring) refreshSmsMonitoring().catch(console.error); }} className="min-h-10 max-w-full rounded border border-gray-200 bg-white px-3 text-sm text-gray-800" aria-label={sw ? "Zana zaidi za admin" : "More admin tools"}>
+            <select value={moreTabs.some((item) => item.id === tab) ? tab : ""} onChange={(event) => { const next = event.target.value as Tab; setReviewingReport(null); setTab(next); if (next === "sms" && !smsMonitoring) refreshSmsMonitoring().catch(console.error); }} className="min-h-10 max-w-full rounded border border-gray-200 bg-white px-3 text-sm text-gray-800" aria-label={sw ? "Zana zaidi za admin" : "More admin tools"}>
               <option value="" disabled>{sw ? "Chagua zana" : "Choose a tool"}</option>
               {moreTabs.map((item) => <option key={item.id} value={item.id}>{sw ? item.sw : item.en}</option>)}
             </select>
@@ -2273,7 +2288,7 @@ export default function AdminPage() {
                 <input
                   id="subscription-search"
                   value={subscriptionSearch}
-                  onChange={(event) => setSubscriptionSearch(event.target.value)}
+                  onChange={(event) => { setReviewingReport(null); setSubscriptionSearch(event.target.value); }}
                   placeholder="Search shop, owner, or phone"
                   className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm"
                 />
@@ -2332,6 +2347,14 @@ export default function AdminPage() {
                           <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-700">{shop.plan}</span>
                         </div>
                       </div>
+                      {reviewingReport?.user?.shop?.id === shop.id && (
+                        <div className="mt-2 rounded-lg border border-amber-200 p-2 text-xs">
+                          <strong>Reviewing billing report · {new Date(reviewingReport.createdAt).toLocaleDateString()}</strong>
+                          <p className="whitespace-pre-wrap break-words">{reviewingReport.description}</p>
+                          <BillingEvidence report={reviewingReport} />
+                          <button className="mt-2 font-semibold underline" onClick={() => setReviewingReport(null)}>Unlink report</button>
+                        </div>
+                      )}
                       <div className="mt-3 grid gap-2 rounded-lg border border-gray-100 bg-gray-50 p-2 text-xs text-gray-600 sm:grid-cols-3">
                         <div>
                           <p className="font-semibold text-gray-900">{validityLabel(shop)}</p>
@@ -2400,7 +2423,7 @@ export default function AdminPage() {
                           disabled={updatingSub === shop.id}
                           className="rounded-lg bg-brand-700 px-3 py-2 text-xs font-bold text-white hover:bg-brand-800 disabled:opacity-50 sm:col-span-2"
                         >
-                          {updatingSub === shop.id ? "Saving..." : "Record payment & activate"}
+                          {updatingSub === shop.id ? "Saving..." : reviewingReport?.user?.shop?.id === shop.id ? "Record payment & resolve report" : "Record payment & activate"}
                         </button>
                       </div>
                       {feedback?.message && (

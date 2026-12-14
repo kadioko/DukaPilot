@@ -427,6 +427,18 @@ const adminRecordPayment = asyncHandler(async (req, res) => {
       await tx.$queryRaw`SELECT id FROM shops WHERE id = ${shopId} FOR UPDATE`;
       const lockedShop = await tx.shop.findUnique({ where: { id: shopId } });
       if (lockedShop.parentShopId) throw Object.assign(new Error("Record payment against the main business, not an individual branch"), { status: 400 });
+      if (sourceReportId) {
+        // Claim one open report under the same transaction as the payment.
+        // Invalid, stale and cross-business submissions cannot extend access.
+        if (!lockedShop.userId || /^REPORT-/i.test(reference)) {
+          throw Object.assign(new Error("Use the provider receipt reference for this business."), { status: 400 });
+        }
+        const claimed = await tx.report.updateMany({
+          where: { id: sourceReportId, userId: lockedShop.userId, type: "BILLING", status: { in: ["OPEN", "IN_PROGRESS"] } },
+          data: { status: "RESOLVED", resolvedAt: now, resolvedBy: req.user.userId },
+        });
+        if (!claimed.count) throw Object.assign(new Error("Billing report closed or for another business. Refresh before recording a payment."), { status: 409 });
+      }
       const quote = priceSubscription(lockedShop, { ...req.body, plan, months });
       await validateBranchCapacity(tx, shopId, plan, quote.extraBranches);
       if ((quote.extraBranches > 0 || quote.kind === "BRANCH_ADDON") && amount < quote.amount) throw Object.assign(new Error(`Payment must cover TZS ${quote.amount}`), { status: 400 });
@@ -475,7 +487,7 @@ const adminRecordPayment = asyncHandler(async (req, res) => {
     action: "admin.subscription.paymentRecorded",
     resourceType: "shop",
     resourceId: shopId,
-    metadata: { adminId: req.user.userId, paymentId: payment.id, plan, amount, months, method, previousEndsAt: existing.subscriptionEndsAt, subscriptionEndsAt },
+    metadata: { adminId: req.user.userId, paymentId: payment.id, sourceReportId, plan, amount, months, method, previousEndsAt: existing.subscriptionEndsAt, subscriptionEndsAt },
   };
 
   res.status(201).json({ payment, shop, active: isSubscriptionActive(shop), previousEndsAt: existing.subscriptionEndsAt, subscriptionEndsAt });

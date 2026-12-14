@@ -54,7 +54,7 @@ test("admin shows failed loads, retries, and opens a shop support timeline on mo
       : pathname.endsWith("/admin/users") ? { users: [] }
       : pathname.endsWith("/admin/audit-logs") ? { logs: [] }
       : pathname.endsWith("/reports/admin") ? { reports: [], total: 0, page: 1, totalPages: 1, statusCounts: {} }
-      : pathname.endsWith("/subscription/admin") ? { shops: [], supportQueue: [], operationalCounts: { expiringTrials: 0, stalledTrials: 0, activatedTrials: 0 }, total: 0, page: 1, limit: 24, totalPages: 1, statusCounts: { trial: 0, active: 0, expired: 0, suspended: 0 } }
+      : pathname.endsWith("/subscription/admin") ? { shops: [{ ...billingReport.user.shop, computedStatus: "active", user: billingReport.user, createdAt: "2026-12-01" }], supportQueue: [], operationalCounts: { expiringTrials: 0, stalledTrials: 0, activatedTrials: 0 }, total: 0, page: 1, limit: 24, totalPages: 1, statusCounts: { trial: 0, active: 0, expired: 0, suspended: 0 } }
       : pathname.endsWith("/admin/referrals") ? { referrals: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 1 } }
       : pathname.endsWith("/suppliers") ? { suppliers: [] }
       : pathname.endsWith("/sync/admin/summary") ? { shops: [] }
@@ -73,6 +73,10 @@ test("admin shows failed loads, retries, and opens a shop support timeline on mo
   await expect(page.getByText("Total Users")).toBeVisible();
   await expect(page.getByText("Failed logins (24h)")).toBeVisible();
   await expect(page.getByText(/Latest confirmed payment.*ABC123/)).toBeVisible();
+  await page.getByRole("button", { name: "Review payment", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Record payment & resolve report" })).toBeVisible();
+  await expect(page.getByText("Reference: XYZ", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
   await page.getByRole("button", { name: "Resolve without renewal" }).click();
   await expect(page.getByText("No payment reports need review right now.")).toBeVisible();
   expect(resolved).toBe(true);
