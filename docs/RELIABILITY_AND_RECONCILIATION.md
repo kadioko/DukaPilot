@@ -80,8 +80,18 @@ The branch owner opens Supplier orders → Purchase requests. The owner can requ
 
 The request can be opened in WhatsApp with the selected supplier or copied. The buyer sends it. Store optional valid-through dates when entering quotes and verify that a selected expired quote is blocked at submission and approval. The expiry date is inclusive in Tanzania.
 
+## Bank and mobile-money reconciliation
+
+In **Daily Close → Accounting books → Statement reconciliation**, choose the branch and the Bank or Mobile money ledger account. Download the CSV template. Use one consolidated statement per ledger account and stable unique references. Use YYYY-MM-DD dates and whole TZS, with negative amounts for outflows. Each CSV can contain up to 2,000 rows. Re-importing the same reference, date and amount skips the existing line. Conflicting amounts or dates stop the import.
+
+A suggested match uses the amount, direction and a seven-day window. An exact available provider reference ranks first. Verify the source before confirming the link. A match changes reconciliation status and leaves the ledger unchanged. Enter the statement closing balance to see the difference before timing adjustments. Review unmatched entries and timing differences against the original statement. Exclude a genuine duplicate or non-transaction row with a reason. Restore the line if needed.
+
+Post to suspense only when a real movement is missing from the ledger. Unidentified inflows use the suspense liability account and unidentified outflows use the suspense asset account. A confirmed later classification transfers the balance out of suspense. Use the source workflow for customer debts, supplier invoices, stock or another movement that needs an operational record. Reverse a suspense posting if a separate source entry is required. Post adjustments on open dates and keep the receipt evidence. Suspense movements appear as unclassified cash flow at their original posting date. See [ACCA guidance on suspense accounts](https://www.accaglobal.com/gb/en/student/exam-support-resources/foundation-level-study-resources/ffa/ffa-technical-articles/suspense-accounts-error-correction.html).
+
+Owners can reconcile their selected branch. Validate signed-out access, staff access, cross-branch requests, retry behavior, previously matched entries, and period locks before a rollout. The import handles normalized CSV. Direct bank and provider feeds, separate subaccounts and batch settlement matching remain future enhancements.
+
 ## Next milestones
 
 1. Verify supplier portal quote requests with participating buyers and suppliers.
-2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Extend discrepancy checks to physical stock, bank statements and mobile money.
+2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Pilot bank and mobile-money reconciliation on real merchant statements and extend discrepancy checks to physical stock.
 3. Validate production backup recovery, alert delivery and load separately from synthetic CI checks.

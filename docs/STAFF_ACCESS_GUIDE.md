@@ -44,7 +44,7 @@ Staff with **Manage Staff** can manage logins in their branch when the target ac
 
 | Action | Access |
 | --- | --- |
-| Accounting books, automatic posting, journal changes, period locks and financial statement exports | Business owner for their own branch |
+| Accounting books, statement imports and matching, suspense postings, automatic posting, journal changes, period locks and financial statement exports | Business owner for their own branch |
 | Collection review and sign-off | Owner, or assigned staff with Manage team shifts and Reports. The person who saved a review needs a different authorized reviewer to sign it off. |
 | Supplier orders, requests and receiving | Owner, or assigned staff with Manage Stock and Reports |
 | Change purchasing controls or decide a purchase request | Business owner. Staff see their own requests within their assigned branch. |

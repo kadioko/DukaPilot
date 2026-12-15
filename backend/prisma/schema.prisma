@@ -272,6 +272,7 @@ model Shop {
   purchaseRequests               PurchaseRequest[]
   collectionReviews              CollectionReview[]
   journalEntries                 JournalEntry[]
+  statementLines                 StatementLine[]
   journalClosedThrough           DateTime?                       @db.Date
   automaticBooksFrom             DateTime?
   customerOrders                 CustomerOrder[]
@@ -1603,6 +1604,7 @@ model SaleReturnItemReversal {
 
 // A single amount with two distinct accounts makes each journal pair balance by construction.
 model JournalEntry {
+  statementMatches StatementMatch[]
   sourceType    String?
   sourceId      String?
   id            String        @id @default(cuid())
@@ -1623,7 +1625,41 @@ model JournalEntry {
   @@unique([shopId, requestKey])
   @@index([shopId, day, createdAt])
   @@index([shopId, sourceType, sourceId])
+  @@index([shopId, debit, day])
+  @@index([shopId, credit, day])
   @@map("journal_entries")
+}
+
+model StatementLine {
+  id           String           @id @default(cuid())
+  shopId       String
+  shop         Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  account      String
+  day          DateTime         @db.Date
+  reference    String
+  referenceKey String
+  description  String
+  amount       Int
+  status       String           @default("OPEN")
+  events       Json             @default("[]")
+  matches      StatementMatch[]
+  createdAt    DateTime         @default(now())
+
+  @@unique([shopId, account, referenceKey])
+  @@index([shopId, account, day, id])
+  @@map("statement_lines")
+}
+
+model StatementMatch {
+  lineId    String
+  line      StatementLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  account   String
+  entryId   String
+  entry     JournalEntry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@id([lineId, entryId])
+  @@unique([account, entryId])
+  @@map("statement_matches")
 }
 
 model SupplierQuoteRequest {

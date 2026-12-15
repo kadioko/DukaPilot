@@ -123,12 +123,12 @@ function cashFlow(groups, closing) {
     const incoming = cashAccounts.has(debit);
     if (incoming === cashAccounts.has(credit)) continue;
     const other = incoming ? credit : debit;
-    const kind = other === "EQUIPMENT" ? "investing"
+    const kind = other.startsWith("SUSPENSE_") ? "unclassified" : other === "EQUIPMENT" ? "investing"
       : ["CAPITAL", "DRAWINGS", "LOANS", "RETAINED"].includes(other) ? "financing" : "operating";
     const amount = safe(_sum.amount);
     const key = incoming ? "receipts" : "payments";
     result[key] = safe(result[key] + amount);
-    result[kind] = safe(result[kind] + (incoming ? amount : -amount));
+    result[kind] = safe((result[kind] || 0) + (incoming ? amount : -amount));
   }
   result.change = safe(result.receipts - result.payments);
   result.opening = safe(closing - result.change);

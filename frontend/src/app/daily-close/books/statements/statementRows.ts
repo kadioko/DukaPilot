@@ -5,7 +5,7 @@ export type Statement = {
   name: string; combined: boolean; canCombine: boolean; from: string; through: string;
   branches: { name: string; automaticBooksFrom: string | null }[];
   income: { sales: number; cost: number; gross: number; expenses: number; other: number; profit: number };
-  cash: { opening: number; receipts: number; payments: number; operating: number; investing: number; financing: number; change: number; closing: number };
+  cash: { opening: number; receipts: number; payments: number; operating: number; investing: number; unclassified?: number; financing: number; change: number; closing: number };
   aging: { today: string; customer: Aging; supplier: Aging };
   differences: { receivables: number; payables: number } | null;
   assets: number; liabilities: number; equity: number; profit: number; debitTotal: number; creditTotal: number;
@@ -37,6 +37,7 @@ export function statementRows(data: Statement, sw: boolean): Section[] {
         [sw ? "Shughuli za biashara" : "Net operating cash", cash.operating],
         [sw ? "Uwekezaji" : "Net investing cash", cash.investing],
         [sw ? "Ufadhili" : "Net financing cash", cash.financing],
+        [sw ? "Mtiririko ambao haujapangwa" : "Unclassified cash flow", cash.unclassified || 0],
         [sw ? "Mabadiliko ya fedha" : "Net change", cash.change],
         [sw ? "Salio la mwisho" : "Closing funds", cash.closing],
       ] },

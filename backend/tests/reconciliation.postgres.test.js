@@ -617,6 +617,10 @@ test("authenticated accounting and purchasing routes enforce actor, branch and g
     };
     const call = async (...args) => (await request(...args)).status;
     assert.equal(await call("/journal"), 401);
+    assert.equal(await call("/journal/reconciliation"), 401);
+    assert.equal(await call("/journal/reconciliation", staffToken(buyer)), 403);
+    assert.equal(await call("/journal/reconciliation/import", staffToken(buyer), { method: "POST" }), 403);
+    assert.equal(await call("/journal/reconciliation/unknown", staffToken(buyer), { method: "POST" }), 403);
     assert.equal(await call("/journal", ownerToken, { branchId: branch.id }), 200);
     assert.equal(await call("/journal", ownerToken, { branchId: unrelated.id }), 403);
     for (const [method, path] of [["GET", ""], ["GET", "/opening"], ["GET", "/statements"],
@@ -666,4 +670,72 @@ test("authenticated accounting and purchasing routes enforce actor, branch and g
     if (previousSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = previousSecret;
   }
+});
+
+test("statement imports, matching and suspense preserve branch, journal and period boundaries", async () => {
+  const reconcile = require("../src/controllers/statementReconciliation.controller");
+  const journal = require("../src/controllers/journal.controller");
+  const shop = await db.shop.create({ data: { user: { create: { name: "Statement owner", phone: randomUUID(), pin: "test" } },
+    name: "Statements", location: "TZ", referralCode: randomUUID(), automaticBooksFrom: new Date("2025-01-01") } });
+  const owner = { userId: shop.userId, resolvedShopId: shop.id };
+  const staff = { ...owner, staffId: "manager", permissions: { canViewReports: true, canManageCashSessions: true } };
+  const branch = await db.shop.create({ data: { parentShopId: shop.id, name: "Branch", location: "TZ", referralCode: randomUUID() } });
+  const other = { ...owner, resolvedShopId: branch.id };
+  const day = "2025-10-01";
+  const csv = "date,reference,amount,description\n2025-10-01,Ref A,1200,\"Payment, note\"\n2025-10-01,fee-1,-50,Fee\n2025-10-01,duplicate-1,1200,Duplicate evidence";
+  const body = { account: "BANK", csv };
+  const period = { account: "BANK", from: day, through: "2025-10-03", status: "ALL" };
+  assert.equal((await invoke(reconcile.importCsv, staff, body)).code, 403);
+  assert.equal((await invoke(reconcile.list, staff, {}, null, period)).code, 403);
+  assert.equal((await invoke(reconcile.importCsv, owner, { ...body, csv: "x,y,z\n1,2,3" })).code, 400);
+  const imported = await invoke(reconcile.importCsv, owner, body);
+  assert.deepEqual(imported.data, { added: 3, repeated: 0 });
+  assert.deepEqual((await invoke(reconcile.importCsv, owner, body)).data, { added: 0, repeated: 3 });
+  assert.equal((await invoke(reconcile.importCsv, owner, { ...body, csv: csv.replace("Ref A,1200", "REFa,1201") })).code, 409);
+  assert.equal(await db.journalEntry.count({ where: { shopId: shop.id } }), 0);
+  const sale = await db.sale.create({ data: { shopId: shop.id, totalAmount: 1200, paymentMethod: "BANK",
+    paymentRef: "REFA", createdAt: new Date(day + "T09:00:00Z") } });
+  const list = async () => (await invoke(reconcile.list, owner, {}, null, period)).data;
+  const initial = await list();
+  assert.equal(initial.bookBalance, 1200);
+  assert.equal(initial.unmatchedBookCount, 1);
+  const first = initial.lines.find(line => line.reference === "Ref A");
+  const second = initial.lines.find(line => line.reference === "duplicate-1");
+  const fee = initial.lines.find(line => line.reference === "fee-1");
+  assert.equal((await invoke(reconcile.detail, other, {}, first.id)).code, 404);
+  const detail = (await invoke(reconcile.detail, owner, {}, first.id)).data;
+  assert.equal(detail.suggestions[0].exactReference, true);
+  assert.equal(detail.suggestions[0].entries[0].sourceId, sale.id);
+  const match = { action: "MATCH", requestKey: randomUUID(), entryIds: detail.suggestions[0].entries.map(entry => entry.id), confirm: true };
+  const attempt = (id, data, user = owner) => invoke(reconcile.change, user, { requestKey: randomUUID(), reason: "Verified from statement", ...data }, id);
+  assert.equal((await attempt(first.id, match, staff)).code, 403);
+  assert.equal((await attempt(first.id, match, other)).code, 404);
+  const sameRetry = await Promise.all([attempt(first.id, match), attempt(first.id, match)]);
+  assert.deepEqual(sameRetry.map(result => result.code), [200, 200]);
+  assert.equal(sameRetry.filter(result => result.data.replay).length, 1);
+  assert.equal((await attempt(second.id, { ...match, requestKey: randomUUID() })).code, 409);
+  assert.equal((await list()).unmatchedBookCount, 0);
+  assert.equal((await attempt(second.id, { action: "EXCLUDE" })).data.status, "EXCLUDED");
+  assert.equal((await attempt(second.id, { action: "RESTORE" })).data.status, "OPEN");
+  await db.shop.update({ where: { id: shop.id }, data: { journalClosedThrough: new Date(day) } });
+  assert.equal((await attempt(fee.id, { action: "SUSPENSE", day, confirm: true })).code, 409);
+  assert.equal((await attempt(fee.id, { action: "SUSPENSE", day: "2025-10-02", confirm: true })).data.status, "SUSPENSE");
+  assert.equal((await list()).bookBalance, 1150);
+  assert.equal((await list()).suspenseCount, 1);
+  assert.equal((await attempt(fee.id, { action: "CLEAR", day: "2025-10-02", category: "PAYABLES" })).code, 409);
+  assert.equal((await attempt(fee.id, { action: "CLEAR", day: "2025-10-02", category: "EXPENSES" })).data.status, "CLEARED");
+  const reports = (await invoke(journal.financials, owner, {}, null, { from: day, through: "2025-10-03" })).data;
+  assert.equal(reports.income.expenses, 50);
+  assert.equal(reports.cash.unclassified, -50);
+  assert.equal(reports.accounts.find(a => a.code === "SUSPENSE_OUT").debitBalance, 0);
+  assert.equal((await attempt(fee.id, { action: "UNDO_CLEAR", day: "2025-10-03" })).data.status, "SUSPENSE");
+  assert.equal((await attempt(fee.id, { action: "UNDO_SUSPENSE", day: "2025-10-03" })).data.status, "OPEN");
+  assert.equal((await list()).bookBalance, 1200);
+  const mobile = { account: "MOBILE", csv: "date,reference,amount\n2025-10-01,Ref A,150" };
+  assert.equal((await invoke(reconcile.importCsv, owner, mobile)).code, 201);
+  const mobileRow = (await invoke(reconcile.list, owner, {}, null, { ...period, account: "MOBILE" })).data.lines[0];
+  assert.equal((await attempt(mobileRow.id, { action: "SUSPENSE", day: "2025-10-02", confirm: true })).code, 200);
+  const books = (await invoke(journal.report, owner, {}, null, { day: "2025-10-03" })).data;
+  assert.equal(books.accounts.find(a => a.code === "SUSPENSE_IN").creditBalance, 150);
+  assert.equal(books.debitTotal, books.creditTotal);
 });

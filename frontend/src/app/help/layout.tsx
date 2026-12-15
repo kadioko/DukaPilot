@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 export const metadata: Metadata = {
   title: "DukaPilot Help - POS, Biashara na Mashamba Tanzania",
   description:
-    "Help for using DukaPilot: business setup, POS sales, inventory, Daily Close, accounting books, supplier purchases, crop and livestock operations, quotations, staff access, offline sync, payments, and AI Assistant.",
+    "Help for using DukaPilot: business setup, POS sales, inventory, Daily Close, accounting books, bank and mobile-money reconciliation, supplier purchases, crop and livestock operations, quotations, staff access, offline sync, payments, and AI Assistant.",
   keywords: [
     "DukaPilot help",
     "programu ya stock",

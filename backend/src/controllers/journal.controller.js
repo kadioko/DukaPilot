@@ -7,6 +7,7 @@ const statements = require("../services/journalStatements.service");
 
 const chart = {
   CASH: "ASSET", BANK: "ASSET", MOBILE: "ASSET", RECEIVABLES: "ASSET", INVENTORY: "ASSET", EQUIPMENT: "ASSET",
+  SUSPENSE_OUT: "ASSET", SUSPENSE_IN: "LIABILITY",
   DEPOSITS: "LIABILITY", PAYABLES: "LIABILITY", LOANS: "LIABILITY", TAX_DUE: "LIABILITY",
   CAPITAL: "EQUITY", DRAWINGS: "EQUITY", RETAINED: "EQUITY",
   SALES: "INCOME", OTHER_INCOME: "INCOME", COST_OF_SALES: "EXPENSE", EXPENSES: "EXPENSE",
@@ -86,7 +87,8 @@ const post = owner(async (req, res) => {
       if (typeof reversalOfId !== "string" || !reversalOfId) fail("Choose a valid entry.");
       original = await tx.journalEntry.findFirst({ where: { id: reversalOfId, shopId }, include: { reversal: true } });
       if (!original) fail("Entry not found.", 404);
-      if (original.sourceType) fail("Correct automatic entries at the original transaction.", 409);
+      if (original.sourceType) fail("Correct this entry at its source.", 409);
+      if (await tx.statementMatch.count({ where: { entryId: original.id } })) fail("Undo the statement match first.", 409);
       if (original.reversalOfId || day < original.day) fail("Invalid reversal date or entry.");
       debit = original.credit;
       credit = original.debit;
@@ -94,6 +96,7 @@ const post = owner(async (req, res) => {
     }
     if (typeof debit !== "string" || typeof credit !== "string" || !Object.hasOwn(chart, debit) || !Object.hasOwn(chart, credit)
         || debit === credit || !Number.isSafeInteger(amount) || amount < 1 || amount > 2147483647) fail("Use distinct accounts and a positive whole TZS amount.");
+    if ([debit, credit].some(code => code.startsWith("SUSPENSE_"))) fail("Use Statement reconciliation to post to suspense.");
     const prior = await tx.journalEntry.findUnique({ where: { shopId_requestKey: { shopId, requestKey } }, select: fields });
     if (prior) {
       if (+prior.day !== +day || prior.debit !== debit || prior.credit !== credit || prior.amount !== amount ||
@@ -159,4 +162,4 @@ const enable = owner(async (req, res) => {
   res.json({ automaticBooksFrom: result.automaticBooksFrom });
 });
 
-module.exports = { report, post, close, enable, opening, financials };
+module.exports = { report, post, close, enable, opening, financials, owner, businessDate, lockedShop, chart };
