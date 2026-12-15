@@ -306,7 +306,11 @@ async function autoFixture() {
     name: "Automatic", location: "TZ", referralCode: randomUUID() } });
   const shopId = shop.id;
   const owner = { userId: shop.userId, resolvedShopId: shopId };
-  const enable = () => invoke(journal.enable, owner, { confirm: true, shopId });
+  let version;
+  const enable = async (opening = {}) => {
+    version ??= (await invoke(journal.opening, owner)).data.version;
+    return invoke(journal.enable, owner, { confirm: true, shopId, version, opening });
+  };
   const report = async (query = {}) => (await invoke(journal.report, owner, {}, null, query)).data;
   const net = async () => Object.fromEntries((await report()).accounts.map(a => [a.code, a.debit - a.credit]));
   return { journal, owner, shopId, enable, report, net };
@@ -414,4 +418,127 @@ test("quote deposits move to converted sales without recording a second collecti
   assert.equal(result.SALES, -1800);
   assert.equal(result.TAX_DUE, -200);
   assert.equal(result.RECEIVABLES, 0);
+});
+
+test("opening balances are verified once, scoped to the branch and protected against stale previews", async () => {
+  const { journal, owner, shopId, report } = await autoFixture();
+  const preview = async () => (await invoke(journal.opening, owner)).data;
+  const staff = { ...owner, staffId: "cashier" };
+  assert.equal((await invoke(journal.opening, staff)).code, 403);
+  assert.equal((await invoke(journal.financials, staff)).code, 403);
+  const first = await preview();
+  assert.equal(first.existing, 0);
+  await db.product.create({ data: { shopId, name: "Rice", currentStock: 2, buyingPrice: 2500, sellingPrice: 3000 } });
+  await db.debt.create({ data: { shopId, customerPhone: "test", amount: 2000, amountPaid: 500, status: "PARTIAL" } });
+  await db.stockReceipt.create({ data: { shopId, totalProductCost: 5000, totalLandedCost: 5000, paidAtReceipt: 1000 } });
+  const second = await preview();
+  assert.deepEqual(second.suggested, { INVENTORY: 5000, RECEIVABLES: 1500, PAYABLES: 4000, DEPOSITS: 0 });
+  const opening = { ...second.suggested, CASH: 500, BANK: 2000 };
+  const start = (version, amounts) => invoke(journal.enable, owner, { confirm: true, shopId, version, opening: amounts });
+  assert.equal((await start(first.version, opening)).code, 409);
+  for (const invalid of [{ SALES: 300 }, { CASH: -2 }, { CASH: 1.2 }, { BANK: "210" }, { LOANS: 2147483648 }])
+    assert.equal((await start(second.version, invalid)).code, 400);
+  assert.equal((await report()).entries.length, 0);
+  await db.expense.create({ data: { shopId, title: "Fuel before activation", amount: 500 } });
+  assert.equal((await start(second.version, opening)).code, 409);
+  const current = await preview();
+  const responses = await Promise.all([start(current.version, opening), start(current.version, opening)]);
+  assert.equal(responses[0].code, 200);
+  assert.deepEqual(responses[0].data, responses[1].data);
+  const books = await report();
+  assert.equal(books.entries.length, 5);
+  assert.equal(books.assets, 9000);
+  assert.equal(books.equity, 5000);
+  assert.equal(books.profit, 0);
+  assert.equal((await invoke(journal.opening, owner)).code, 409);
+  const next = await autoFixture();
+  await invoke(journal.post, next.owner, { day: first.day, memo: "Existing", debit: "CASH", credit: "CAPITAL", amount: 2000, requestKey: randomUUID() });
+  assert.equal((await next.enable({ CASH: 2000 })).code, 409);
+  assert.equal((await next.enable()).code, 200);
+  assert.equal((await next.report()).assets, 2000);
+});
+
+test("period statements exclude transfers and opening capital from flows and separate current aging from history", async () => {
+  const { journal, owner, shopId, enable } = await autoFixture();
+  const day = require("../src/lib/businessTime").tanzaniaDateKey();
+  const ago = days => new Date(Date.parse(day) - days * 86400000);
+  const from = ago(5).toISOString().slice(0, 10);
+  const statements = (query = {}) => invoke(journal.financials, owner, {}, null, { from, through: day, ...query });
+  const add = async (debit, credit, amount, when = day) => {
+    assert.equal((await invoke(journal.post, owner, { day: when, memo: "Manual", debit, credit, amount, requestKey: randomUUID() })).code, 201);
+  };
+  for (const days of [-1, 0, 1, 30, 31, 60, 61, 90, 91, null])
+    await db.debt.create({ data: { shopId, customerPhone: "test", amount: 120, amountPaid: 20, status: "PARTIAL", dueDate: days === null ? null : ago(days) } });
+  await db.stockReceipt.create({ data: { shopId, totalLandedCost: 700, totalProductCost: 700, paidAtReceipt: 200, paymentDueDate: ago(44) } });
+  assert.equal((await enable({ CASH: 1000, MOBILE: 200, RECEIVABLES: 1000, PAYABLES: 500 })).code, 200);
+  await add("CASH", "SALES", 100, ago(6).toISOString().slice(0, 10));
+  await add("BANK", "CASH", 500);
+  await add("BANK", "SALES", 300, from);
+  await add("RECEIVABLES", "SALES", 200);
+  await add("COST_OF_SALES", "INVENTORY", 150);
+  await add("EXPENSES", "MOBILE", 30);
+  await add("EQUIPMENT", "BANK", 100);
+  await add("BANK", "LOANS", 200);
+  await add("CASH", "OTHER_INCOME", 50);
+  const result = (await statements()).data;
+  assert.equal(result.profit, 470);
+  assert.deepEqual(result.income, { sales: 500, gross: 350, cost: 150, expenses: 30, other: 50, profit: 370 });
+  assert.deepEqual(result.cash, { opening: 1300, closing: 1720, receipts: 550, payments: 130, change: 420,
+    operating: 320, financing: 200, investing: -100 });
+  assert.deepEqual(result.aging.customer, { current: 200, days1: 200, days31: 200, days61: 200, days91: 100,
+    credit: 0, undated: 100, net: 1000, overdue: 700 });
+  assert.equal(result.aging.supplier.days31, 500);
+  assert.deepEqual(result.differences, { receivables: 200, payables: 0 });
+  const prior = (await statements({ through: from })).data;
+  assert.equal(prior.differences, null);
+  assert.equal(prior.income.profit, 300);
+  assert.equal(prior.cash.closing, 400);
+  assert.equal((await statements({ from: day, through: from })).code, 400);
+  assert.equal((await statements({ from: "2026-02-30" })).code, 400);
+  assert.equal((await statements({ scope: "other" })).code, 400);
+  const unrelated = await autoFixture();
+  await unrelated.enable({ BANK: 999 });
+  const child = await db.shop.create({ data: { parentShopId: shopId, name: "Child", location: "TZ", referralCode: randomUUID(), automaticBooksFrom: new Date() } });
+  await db.sale.create({ data: { shopId: child.id, totalAmount: 600 } });
+  await db.shop.update({ where: { id: shopId }, data: { plan: "PRO", isActive: true, subscriptionEndsAt: ago(-10) } });
+  const all = (await statements({ scope: "all" })).data;
+  assert.equal(all.branches.length, 2);
+  assert.equal(all.cash.closing, 2320);
+  assert.equal(all.income.profit, 970);
+  await db.shop.update({ where: { id: child.id }, data: { branchArchived: true } });
+  assert.equal((await statements({ scope: "all" })).data.cash.closing, 1720);
+  await db.shop.update({ where: { id: shopId }, data: { plan: "BASIC" } });
+  assert.equal((await statements({ scope: "all" })).code, 403);
+});
+
+test("a payment racing activation waits and posts to the newly enabled books", async () => {
+  const { shopId, net } = await autoFixture();
+  const debt = await db.debt.create({ data: { shopId, customerPhone: "test", amount: 3000 } });
+  const locked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const activating = db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM shops WHERE id = ${shopId} FOR UPDATE`;
+    locked.resolve();
+    await release.promise;
+    await tx.shop.update({ where: { id: shopId }, data: { automaticBooksFrom: new Date() } });
+  });
+  await locked.promise;
+  const started = Promise.withResolvers();
+  const payment = db.$transaction(async tx => {
+    const [session] = await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
+    started.resolve(session.pid);
+    await tx.debtPayment.create({ data: { debtId: debt.id, amount: 500, paymentMethod: "BANK" } });
+  });
+  const pid = await started.promise;
+  let waiting = false;
+  try {
+    for (let i = 0; i < 50 && !waiting; i++) {
+      const [result] = await db.$queryRaw`SELECT cardinality(pg_blocking_pids(${pid}::int)) > 0 AS blocked`;
+      waiting = result.blocked;
+      if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  } finally { release.resolve(); }
+  await Promise.all([activating, payment]);
+  assert.equal(waiting, true);
+  assert.equal((await net()).BANK, 500);
 });

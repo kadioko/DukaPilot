@@ -324,7 +324,10 @@ test("owner posts a balanced journal entry, reviews the reports and reverses it 
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT", language: "en", name: "Owner", shop: { id: "shop", name: "Test Shop" } } } });
+    if (path.endsWith("/journal/opening")) return route.fulfill({ json: { shopId: "shop", name: "Test Shop",
+      existing: writes.length, suggested: {}, version: "existing", day: "2026-12-15" } });
     if (path.endsWith("/journal/enable")) {
+      expect(route.request().postDataJSON().opening).toEqual({});
       enabled = route.request().postDataJSON().confirm && route.request().postDataJSON().shopId === "shop";
       return route.fulfill({ json: {} });
     }
@@ -367,10 +370,99 @@ test("owner posts a balanced journal entry, reviews the reports and reverses it 
   expect(writes[1].reversalOfId).toBe("j1");
   expect(writes[1].requestKey).not.toEqual(writes[0].requestKey);
   await page.getByText("Set up automatic posting").click();
+  await expect(page.getByText(/This branch has 2 journal entries/)).toBeVisible();
+  await page.getByLabel(/I verified this branch/).check();
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Enable for this branch" }).click();
   await expect(page.getByText(/Automatic posting since/)).toBeVisible();
   await expect(page.getByText(/Correct at the original transaction.*sale-1/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Reverse on/ })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("owner can check estimated opening balances and confirm a branch once", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  let activation: Record<string, unknown> | null = null;
+  await page.route("**/*api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT", language: "en", name: "Owner", shop: { id: "s", name: "Arusha" } } } });
+    if (path.endsWith("/journal/opening")) return route.fulfill({ json: { shopId: "s", name: "Arusha", day: "2026-12-15", existing: 0,
+      suggested: { INVENTORY: 5500, PAYABLES: 3000 }, version: "review1" } });
+    if (path.endsWith("/journal/enable")) {
+      activation = route.request().postDataJSON();
+      return route.fulfill({ json: {} });
+    }
+    if (path.endsWith("/journal")) return route.fulfill({ json: {
+      shopId: "s", automaticBooksFrom: activation ? "2026-12-15T10:00:00Z" : null, accounts: [], assets: 0, liabilities: 0, equity: 0, profit: 0,
+      debitTotal: 0, creditTotal: 0, entries: [], more: false,
+    } });
+    if (path.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/daily-close/books");
+  await page.getByText("Set up automatic posting").click();
+  await page.getByRole("button", { name: "Use TZS 5,500" }).click();
+  await page.getByRole("button", { name: "Use TZS 3,000" }).click();
+  await page.getByLabel("Cash", { exact: true }).fill("2000");
+  await page.getByText("Review balances").click();
+  await expect(page.getByText("Owner capital · TZS 4,500")).toBeVisible();
+  const enable = page.getByRole("button", { name: "Enable for this branch" });
+  await expect(enable).toBeDisabled();
+  await page.getByLabel(/I verified this branch/).check();
+  page.once("dialog", dialog => dialog.dismiss());
+  await enable.click();
+  expect(activation).toBeNull();
+  page.once("dialog", dialog => dialog.accept());
+  await enable.click();
+  await expect(page.getByText(/Automatic posting since/)).toBeVisible();
+  expect(activation).toMatchObject({ confirm: true, shopId: "s", version: "review1", opening: { CASH: 2000, INVENTORY: 5500, PAYABLES: 3000 } });
+});
+
+test("financial statements show period results, branch totals, discrepancies and downloadable reports on mobile", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  let scope = "";
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT", language: "en", name: "Owner", shop: { id: "shop", name: "Test Shop" } } } });
+    if (url.pathname.endsWith("/journal/statements")) {
+      scope = url.searchParams.get("scope") || "";
+      const aging = { current: 0, undated: 100, days1: 100, days31: 0, days61: 0, days91: 0, credit: 0, net: 200, overdue: 100 };
+      return route.fulfill({ json: {
+        name: "Test Shop", combined: scope === "all", canCombine: true, from: url.searchParams.get("from"), through: url.searchParams.get("through"),
+        branches: scope === "all" ? [{ name: "Arusha", automaticBooksFrom: null }, { name: "Moshi", automaticBooksFrom: null }] : [{ name: "Moshi", automaticBooksFrom: null }],
+        income: { sales: 5000, cost: 2000, gross: 3000, expenses: 500, other: 0, profit: 2500 },
+        cash: { opening: 0, receipts: 5000, payments: 2500, change: 2500, operating: 2500, investing: 0, financing: 0, closing: 2500 },
+        aging: { today: "2026-12-15", customer: aging, supplier: aging }, differences: { receivables: -200, payables: -200 },
+        assets: 2500, liabilities: 0, equity: 2500, profit: 2500, debitTotal: 5000, creditTotal: 5000,
+        accounts: [{ code: "CASH", debitBalance: 2500, creditBalance: 0 }, { code: "SALES", debitBalance: 0, creditBalance: 5000 }],
+      } });
+    }
+    if (url.pathname.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/daily-close/books/statements");
+  await expect(page.getByRole("heading", { name: "Profit and loss" })).toBeVisible();
+  await expect(page.getByText(/Outstanding balances differ/)).toBeVisible();
+  await page.getByLabel("Combine all active branches").check();
+  await expect(page.getByText("Arusha · Manual entries only")).toBeVisible();
+  expect(scope).toBe("all");
+  await expect(page.getByText("Gross profit").locator("..")).toContainText("3,000");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  for (const kind of ["PDF", "Excel"]) {
+    const pending = page.waitForEvent("download", { timeout: 10000 });
+    await page.getByRole("button", { name: "Download " + kind }).click();
+    const download = await pending;
+    const ext = kind === "PDF" ? "pdf" : "xlsx";
+    expect(download.suggestedFilename()).toMatch(new RegExp("\\." + ext + "$"));
+    await download.saveAs(testInfo.outputPath("statement." + ext));
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const contents = Buffer.concat(chunks);
+    expect(contents.subarray(0, 2).toString()).toBe(kind === "PDF" ? "%P" : "PK");
+    expect(contents.length).toBeGreaterThan(1500);
+  }
+  await page.getByLabel("From", { exact: true }).fill("");
+  await expect(page.getByText(/Choose a valid date/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download PDF" })).toHaveCount(0);
 });

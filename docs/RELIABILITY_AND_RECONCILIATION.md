@@ -48,7 +48,7 @@ The overview shows the newest four open or in-progress billing reports. Open rep
 
 ## Automatic posting rollout
 
-Apply the migration before deploying the API. Prisma schema push alone does not install PostgreSQL triggers. In a test branch first, sync every device and reconcile opening cash, bank, mobile money, stock, outstanding customer and supplier balances, deposits and equity. Enter any missing opening balances manually. Enable once using the branch owner's Accounting books screen. Activation is per branch and cannot be switched off from the UI. No historical import runs.
+Apply the migration before deploying the API. Prisma schema push alone does not install PostgreSQL triggers. In a test branch first, sync every device and reconcile opening cash, bank, mobile money, stock, outstanding customer and supplier balances, deposits and equity. In Daily Close → Accounting books, choose Set up automatic posting. For an empty journal, check each suggested amount against the actual balances and enter the remaining amounts. Inventory uses the current buying price of active stock. Verify any refunds due from suppliers. Blank fields count as zero. The difference between assets and liabilities posts to owner capital. Opening entries and activation save together. In an existing journal, check the trial balance and add any missing entries manually before turning on automatic posting. The wizard will preserve all existing entries. A stale preview may require another review. Activation is per branch and cannot be switched off from the UI. No historical import runs.
 
 | Source | Debit | Credit |
 | --- | --- | --- |
@@ -65,8 +65,17 @@ Postings share the source transaction and its retry controls. Correct automatic 
 
 Reconcile manually any pre-activation expense changes, old sale voids, standalone opening debt principal, non-receipt inventory adjustments, service costs, tax adjustments on returns, and wallet activity. Check new standalone debt payments against a recorded receivable. Record supplier credit adjustments for stock already sold in the appropriate expense account as needed. Do not post an order as a purchase before stock arrives.
 
+## Owner financial statements
+
+Open Daily Close → Accounting books → Financial statements. The period defaults to the current month through today in Tanzania. Choose inclusive dates, then download the same figures as a PDF or an Excel workbook. The source is the journal. Automatic posting never imports earlier activity. Verify any historical figures that rely on manual entries.
+
+- Profit and loss covers activity within the selected period. The balance sheet and trial balance include everything through the end date.
+- Cash flow combines cash, bank and mobile money. Transfers between these accounts are excluded. The setup wizard supplies opening funds. Manual entries against capital, drawings, retained earnings or loans count as financing. Equipment activity counts as investing. Other cash movements count as operating.
+- Customer and supplier aging always uses current balances and days past the due date. Undated balances and supplier credits are separate. When the selected period ends today, compare today's balances with the journal. Investigate differences before locking the period.
+- Eligible owners can combine the main shop and active branches. These totals include transactions between branches. Check each branch's activation date, especially when only some branches have enabled automatic posting.
+
 ## Next milestones
 
 1. Add quote expiry, independent supplier responses and a policy for approval of standalone stock purchases.
-2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Add opening-balance assistance and exception reporting.
+2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Extend discrepancy checks to physical stock, bank statements and mobile money.
 3. Extend payment allocation across receipt pages. Validate production backup recovery and alert delivery separately from synthetic CI checks.

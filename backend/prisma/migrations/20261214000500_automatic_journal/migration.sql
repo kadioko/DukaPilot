@@ -22,10 +22,12 @@ DECLARE
   part integer;
 BEGIN
   IF value = 0 THEN RETURN; END IF;
-  -- Serialize with the owner's period close. A late adjustment never changes a locked balance.
+  -- Lock even a disabled branch so we wait for a concurrent activation.
+  -- KEY SHARE conflicts with the owner's explicit FOR UPDATE during activation
+  -- or close, while allowing the POS to increment the receipt counter.
   SELECT "automaticBooksFrom", "journalClosedThrough" INTO enabled, locked
-    FROM shops WHERE id = branch AND "automaticBooksFrom" IS NOT NULL FOR SHARE;
-  IF NOT FOUND THEN RETURN; END IF;
+    FROM shops WHERE id = branch FOR KEY SHARE;
+  IF enabled IS NULL THEN RETURN; END IF;
   effective := greatest(intended, (enabled + interval '3 hours')::date, locked + 1);
   -- Extended cost can exceed the per-line Int limit for large quantities.
   WHILE remaining > 0 LOOP

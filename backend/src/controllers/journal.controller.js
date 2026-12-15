@@ -3,6 +3,8 @@ const { getShopIdForUser } = require("../lib/shopAccess");
 const { tanzaniaDateKey } = require("../lib/businessTime");
 const { dayRange } = require("../services/dailyCollections.service");
 
+const statements = require("../services/journalStatements.service");
+
 const chart = {
   CASH: "ASSET", BANK: "ASSET", MOBILE: "ASSET", RECEIVABLES: "ASSET", INVENTORY: "ASSET", EQUIPMENT: "ASSET",
   DEPOSITS: "LIABILITY", PAYABLES: "LIABILITY", LOANS: "LIABILITY", TAX_DUE: "LIABILITY",
@@ -122,18 +124,39 @@ const close = owner(async (req, res) => {
   res.json({ closedThrough: through });
 });
 
+const opening = owner(async (req, res) => {
+  const shopId = await getShopIdForUser(req.user);
+  const result = await prisma.$transaction(tx => statements.preview(tx, shopId), { isolationLevel: "RepeatableRead" });
+  res.set("Cache-Control", "private, no-store");
+  res.json(result);
+});
+
+const financials = owner(async (req, res) => {
+  const shopId = await getShopIdForUser(req.user);
+  const from = businessDate(req.query.from);
+  const through = businessDate(req.query.through);
+  if (from > through) fail("Start date must be on or before the end date.");
+  if (!["branch", "all"].includes(req.query.scope || "branch")) fail("Invalid reporting scope.");
+  const result = await prisma.$transaction(
+    tx => statements.statements(tx, shopId, from, through, req.query.scope === "all", balances),
+    { isolationLevel: "RepeatableRead", timeout: 15000 });
+  res.set("Cache-Control", "private, no-store");
+  res.json(result);
+});
+
 const enable = owner(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
   if (req.body.confirm !== true || req.body.shopId !== shopId) fail("Confirm opening balances for this branch.");
-  const automaticBooksFrom = await prisma.$transaction(async tx => {
+  const result = await prisma.$transaction(async tx => {
     const shop = await lockedShop(tx, shopId);
-    if (shop.automaticBooksFrom) return shop.automaticBooksFrom;
+    if (shop.automaticBooksFrom) return { automaticBooksFrom: shop.automaticBooksFrom };
+    const count = await statements.saveOpening(tx, req, shopId);
     const [updated] = await tx.$queryRaw`UPDATE shops SET "automaticBooksFrom" = clock_timestamp() AT TIME ZONE 'UTC'
       WHERE id = ${shopId} RETURNING "automaticBooksFrom"`;
-    return updated.automaticBooksFrom;
-  });
-  req.audit = { action: "journal.enable", resourceType: "shop", resourceId: shopId };
-  res.json({ automaticBooksFrom });
+    return { automaticBooksFrom: updated.automaticBooksFrom, count };
+  }, { timeout: 15000 });
+  req.audit = { action: "journal.enable", resourceType: "shop", resourceId: shopId, metadata: { openingEntries: result.count } };
+  res.json({ automaticBooksFrom: result.automaticBooksFrom });
 });
 
-module.exports = { report, post, close, enable };
+module.exports = { report, post, close, enable, opening, financials };
