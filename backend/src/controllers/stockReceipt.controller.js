@@ -208,6 +208,14 @@ const receive = asyncHandler(async (req, res) => {
       return replay;
     }
 
+    if (req.user.staffId && !sourceOrderId) {
+      await tx.$queryRaw`SELECT id FROM shops WHERE id = ${shopId} FOR SHARE`;
+      const policy = await tx.shop.findUniqueOrThrow({ where: { id: shopId }, select: { requireOrderForStaffReceiving: true } });
+      if (policy.requireOrderForStaffReceiving) {
+        throw Object.assign(new Error("Match a supplier order or ask the owner to record this receipt."), { status: 403 });
+      }
+    }
+
     let receiptSupplierId = supplierId;
     if (supplierId) {
       const supplier = await findVisibleSupplier(tx, supplierId, shopId, { select: { id: true } });

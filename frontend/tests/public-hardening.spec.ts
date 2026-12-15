@@ -13,6 +13,12 @@ test("signed-out visitors remain on the public Help page", async ({ page }) => {
   await expect(firstFaq).not.toHaveAttribute("open", "");
   await firstFaq.locator("summary").click();
   await expect(firstFaq.locator("p")).toBeVisible();
+  await page.goto("/help?lang=en#accounting-guide");
+  await expect(page.locator("#accounting-guide")).toHaveAttribute("open", "");
+  await expect(page.getByRole("link", { name: "Open accounting books" })).toBeVisible();
+  await page.goto("/help?lang=en#purchasing-guide");
+  await expect(page.locator("#purchasing-guide")).toHaveAttribute("open", "");
+  await expect(page.locator("#purchasing-guide")).toContainText("Staff need Manage Stock and Reports");
 });
 
 test("mobile Demo exposes sign-in details before its walkthrough", async ({ page }) => {

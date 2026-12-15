@@ -39,6 +39,7 @@ DukaPilot starts as **software + payments + procurement**, then layers working-c
 - **Launch playbook:** [docs/LAUNCH_PLAYBOOK.md](./docs/LAUNCH_PLAYBOOK.md)
 - **Shop operations:** [docs/OPERATIONS_UPGRADE.md](./docs/OPERATIONS_UPGRADE.md) - Daily Close, Receive Stock, receipt sharing/printing, QR ordering, and branch operations
 - **Owner reports:** [docs/OWNER_REPORTS_GUIDE.md](./docs/OWNER_REPORTS_GUIDE.md) - Sales vs collections, cost coverage, profit definitions, date ranges, branch comparisons, and exports
+- **Accounting and procurement:** [Owner Reports Guide](./docs/OWNER_REPORTS_GUIDE.md), [Supplier Purchasing and Payables](./docs/SUPPLIER_PURCHASING_AND_PAYABLES.md), and [Staff Access Guide](./docs/STAFF_ACCESS_GUIDE.md)
 - **Purchase analytics:** [docs/PURCHASE_ANALYTICS.md](./docs/PURCHASE_ANALYTICS.md) - Received-stock totals, landed cost, supplier/payment filters, receipt history, CSV export, and accounting treatment
 - **Scheduled offers and staff removal:** [docs/PRODUCT_PROMOTIONS_AND_STAFF_REMOVAL.md](./docs/PRODUCT_PROMOTIONS_AND_STAFF_REMOVAL.md) - Product promotion windows and removing a staff login without erasing history
 - **Public catalog:** [docs/PUBLIC_CATALOG_GUIDE.md](./docs/PUBLIC_CATALOG_GUIDE.md) - Shop publishing, product visibility, scheduled offers, and troubleshooting

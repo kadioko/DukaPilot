@@ -12,21 +12,46 @@ import { getOptionalCurrentSession } from "@/lib/api";
 
 export default function HelpPage() {
   const lang = useLang();
+  const sw = lang === "sw";
   const [farmCategory, setFarmCategory] = useState("");
   useEffect(() => {
     getOptionalCurrentSession<{ user: { shop?: { category?: string } } }>()
       .then((result) => setFarmCategory(String(result?.user.shop?.category || "").toLowerCase()));
   }, []);
   useEffect(() => {
-    const openServicesGuide = () => {
-      if (window.location.hash !== "#services-guide") return;
-      const guide = document.getElementById("services-guide") as HTMLDetailsElement | null;
+    const openGuide = () => {
+      const id = window.location.hash.slice(1);
+      if (!["services-guide", "accounting-guide", "purchasing-guide", "billing-review-guide"].includes(id)) return;
+      const guide = document.getElementById(id) as HTMLDetailsElement | null;
       if (guide) { guide.open = true; guide.scrollIntoView({ block: "start" }); }
     };
-    openServicesGuide();
-    window.addEventListener("hashchange", openServicesGuide);
-    return () => window.removeEventListener("hashchange", openServicesGuide);
+    openGuide();
+    window.addEventListener("hashchange", openGuide);
+    return () => window.removeEventListener("hashchange", openGuide);
   }, []);
+  const guides = [
+    { id: "accounting-guide", title: sw ? "Vitabu vya hesabu na taarifa za fedha" : "Accounting books and financial statements", href: "/daily-close/books",
+      label: sw ? "Fungua vitabu" : "Open accounting books",
+      answers: [
+        sw ? "Mmiliki afungue Daily Close → Vitabu vya hesabu. Sawazisha vifaa vyote, hakiki salio la mwanzo la tawi na thibitisha." : "Owners start in Daily Close → Accounting books → Set up automatic posting. Sync devices, verify the branch’s opening balances and confirm.",
+        sw ? "Mauzo mapya, mapokezi, matumizi na malipo ya madeni huingia kwenye leja baada ya kuwasha. Rekebisha rekodi kwenye muamala wake." : "New sales, stock receipts, expenses and debt payments post after activation. Make corrections through the original transaction. Earlier activity and wallet movements stay separate.",
+        sw ? "Taarifa zinajumuisha faida na hasara, mtiririko wa fedha, mizania na umri wa madeni ya leo. Pakua PDF au Excel." : "Statements include profit and loss, cash flow, trial balance and balance sheet. Aging uses today’s balances. Exports are available in PDF and Excel. Combined totals include transactions between branches.",
+        sw ? "Mmiliki pekee anaweza kufungua vitabu, kupakua taarifa na kufunga kipindi." : "Only business owners can use accounting books, export statements and lock periods. Staff Reports and Manage team shifts govern separate workflows.",
+      ] },
+    { id: "purchasing-guide", title: sw ? "Oda, bei za wasambazaji na idhini" : "Supplier orders, quotes and approvals", href: "/orders",
+      label: sw ? "Fungua oda" : "Open supplier orders",
+      answers: [
+        sw ? "Ongeza bidhaa na idadi, fungua Omba na linganisha bei. Chagua msambazaji, kisha fungua WhatsApp au nakili ombi. Tuma ombi mwenyewe." : "Add products and quantities and open Request and compare quotes. Choose a supplier, then open WhatsApp or copy the enquiry. You send the enquiry.",
+        sw ? "Weka bei, usafiri na tarehe ya mwisho. Bei iliyokwisha muda inahitaji ombi jipya." : "Enter unit prices, delivery cost and any expiry date. If a selected quote expires before approval, get a fresh quote and submit a new request.",
+        sw ? "Mfanyakazi anahitaji Stock na Ripoti. Mmiliki anaweza kuweka kikomo cha thamani ya bidhaa, kuhitaji idhini kwa kila oda, au kuhitaji oda wakati wa mapokezi." : "Staff need Manage Stock and Reports. Owners can set a goods-value limit, require approval for every staff order, or require staff to match an order when receiving. Staff can see their own requests and owners decide them.",
+      ] },
+    { id: "billing-review-guide", title: sw ? "Malipo ya usajili yanayosubiri ukaguzi" : "Subscription payments awaiting review", href: "/billing",
+      label: sw ? "Fungua malipo" : "Open billing",
+      answers: [
+        sw ? "Tuma rejea kupitia Malipo. Ombi hubaki wazi hadi likaguliwe, hata usajili ukiwa hai." : "Submit the receipt reference in Billing. The report stays open until an administrator reviews it, including when access is active.",
+        sw ? "Msimamizi alinganishe rejea, kiasi, tarehe na mpango. Akithibitisha malipo yaliyorekodiwa tayari, afunge ombi bila kuongeza muda." : "Administrators compare the reference, amount, date and plan with payment history. Resolve without renewal closes a verified report for a payment already recorded. Review payment is for a verified new payment.",
+      ] },
+  ];
   const serviceHelp = [
     [lang === "sw" ? "Ongeza na uuze huduma" : "Add and sell a service", lang === "sw" ? "Fungua Inventory > Huduma, chagua Ongeza huduma, andika jina na bei ya kuuza kwa TZS, kisha Hifadhi. Kwenye Mauzo, tafuta huduma na uiongeze kwenye kikapu. Unaweza kubadili idadi na kuchanganya huduma na bidhaa kwenye mauzo yaleyale." : "Open Inventory > Services, choose Add service, enter a name and selling price in whole TZS, and save. In Sales, search for the service and add it to the cart. You can change the quantity and sell it alongside products."],
     [lang === "sw" ? "Stock na marejesho" : "Stock and returns", lang === "sw" ? "Huduma si bidhaa ya stock: kuiuza, kuifuta kama mauzo au kurekodi rejesho hakubadili stock. Mmiliki au staff mwenye Reports anaweza kurekodi rejesho kwenye Mauzo > Historia. Malipo ya taslimu yanayorejeshwa yanahitaji shift iliyo wazi. Mfumo hauhamishi pesa kiotomatiki." : "A service is not a stock item: selling it, voiding the sale, or recording a return does not move stock. An owner or staff member with Reports access can record a return in Sales > History. A cash refund requires an open shift. DukaPilot does not transfer the refund automatically."],
@@ -201,6 +226,16 @@ export default function HelpPage() {
           </div>
           <WhatsAppCTA intent="help" label={lang === "sw" ? "Uliza WhatsApp" : "Ask on WhatsApp"} />
         </section>
+
+        {guides.map(guide => <details key={guide.id} id={guide.id} className="group scroll-mt-24 border-b border-gray-200 pb-4">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-base font-bold text-gray-950 [&::-webkit-details-marker]:hidden">
+            <span>{guide.title}</span><ChevronDown className="h-4 w-4 shrink-0 text-gray-500 transition-transform group-open:rotate-180" />
+          </summary>
+          <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-gray-600">
+            {guide.answers.map(answer => <li key={answer}>{answer}</li>)}
+          </ul>
+          <Link href={guide.href} className="mt-3 inline-flex min-h-10 items-center text-sm font-semibold text-brand-700 underline">{guide.label}</Link>
+        </details>)}
 
         <details id="services-guide" className="group scroll-mt-24 border-b border-gray-200 pb-4">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-base font-bold text-gray-950 [&::-webkit-details-marker]:hidden">

@@ -1,5 +1,6 @@
 const prisma = require("../lib/prisma");
 const { buildWhatsAppOrderMessage } = require("../services/whatsapp.service");
+const { tanzaniaDateKey } = require("../lib/businessTime");
 const { getShopIdForUser } = require("../lib/shopAccess");
 const { findVisibleSupplier } = require("../lib/supplierAccess");
 
@@ -24,6 +25,34 @@ function orderInclude() {
 function normalizeInvoiceNumber(value) {
   const invoiceNumber = String(value || "").trim().toUpperCase();
   return invoiceNumber || null;
+}
+
+function quoteExpiry(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const date = typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) ? new Date(value + "T00:00:00Z") : null;
+  if (!date || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== value || value < "2000-01-01") {
+    throw Object.assign(new Error("Enter a valid quote expiry date."), { status: 400 });
+  }
+  return value;
+}
+
+function requireValidQuote(value) {
+  const expiresOn = quoteExpiry(value);
+  if (expiresOn && expiresOn < tanzaniaDateKey()) {
+    throw Object.assign(new Error("The selected quote has expired. Ask the supplier for a fresh quote."), { status: 409 });
+  }
+}
+
+async function staffOrderPolicy(tx, shopId) {
+  await tx.$queryRaw`SELECT id FROM shops WHERE id = ${shopId} FOR NO KEY UPDATE`;
+  return tx.shop.findUniqueOrThrow({ where: { id: shopId },
+    select: { requirePurchaseApproval: true, staffPurchaseLimit: true } });
+}
+
+function checkStaffOrder(policy, total) {
+  if (policy.requirePurchaseApproval || (policy.staffPurchaseLimit != null && total > policy.staffPurchaseLimit)) {
+    throw Object.assign(new Error("Submit a purchase request for owner approval."), { status: 403 });
+  }
 }
 
 async function prepareOrder(shop, body, db = prisma) {
@@ -112,7 +141,7 @@ const list = asyncHandler(async (req, res) => {
     take: limit,
   }), prisma.order.count({ where })]);
 
-  res.json({ orders, approvalRequired: shop.requirePurchaseApproval === true, isStaff: Boolean(req.user.staffId), pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } });
+  res.json({ orders, approvalRequired: shop.requirePurchaseApproval === true, staffPurchaseLimit: shop.staffPurchaseLimit, requireOrderForStaffReceiving: shop.requireOrderForStaffReceiving, isStaff: Boolean(req.user.staffId), pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } });
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -120,23 +149,25 @@ const create = asyncHandler(async (req, res) => {
   if (req.user.staffId && shop.requirePurchaseApproval) return res.status(403).json({ error: "Submit a purchase request for owner approval." });
   let prepared;
   try {
+    requireValidQuote(req.body.quoteExpiresOn);
     prepared = await prepareOrder(shop, req.body);
   } catch (error) {
     return res.status(error.status || 400).json({ error: error.message || "Could not create order" });
   }
   const { supplierId, invoiceNumber, note, totalAmount, orderItemsData } = prepared;
 
-  const order = await prisma.order.create({
-    data: {
-      shopId: shop.id,
-      supplierId,
-      invoiceNumber,
-      note,
-      totalAmount,
-      items: { create: orderItemsData },
-    },
-    include: orderInclude(),
-  });
+  const data = {
+    shopId: shop.id,
+    supplierId,
+    invoiceNumber,
+    note,
+    totalAmount,
+    items: { create: orderItemsData },
+  };
+  const order = req.user.staffId ? await prisma.$transaction(async tx => {
+    checkStaffOrder(await staffOrderPolicy(tx, shop.id), totalAmount);
+    return tx.order.create({ data, include: orderInclude() });
+  }) : await prisma.order.create({ data, include: orderInclude() });
 
   // Generate WhatsApp message for the order
   const whatsappMessage = buildWhatsAppOrderMessage(order, shop);
@@ -217,6 +248,7 @@ const update = asyncHandler(async (req, res) => {
   if (req.user.staffId && shop.requirePurchaseApproval) return res.status(403).json({ error: "Submit a purchase request for owner approval." });
   let prepared;
   try {
+    requireValidQuote(req.body.quoteExpiresOn);
     prepared = await prepareOrder(shop, req.body);
   } catch (error) {
     return res.status(error.status || 400).json({ error: error.message || "Could not update order" });
@@ -225,6 +257,7 @@ const update = asyncHandler(async (req, res) => {
   let result;
   try {
     result = await prisma.$transaction(async (tx) => {
+      if (req.user.staffId) checkStaffOrder(await staffOrderPolicy(tx, shop.id), totalAmount);
       await tx.$queryRawUnsafe('SELECT "id" FROM "orders" WHERE "id" = $1 AND "shopId" = $2 FOR UPDATE', req.params.id, shop.id);
       const existing = await tx.order.findFirst({ where: { id: req.params.id, shopId: shop.id }, select: { id: true, status: true, purchaseRequest: { select: { id: true } } } });
       if (existing?.purchaseRequest) throw Object.assign(new Error("Keep the approved terms. Cancel and submit a new request to make changes."), { status: 409 });
@@ -337,7 +370,7 @@ const reorder = asyncHandler(async (req, res) => {
     return { quantity: item.quantity, unitPrice, productId: item.productId };
   });
 
-  const newOrder = await prisma.order.create({
+  const createReorder = (tx) => tx.order.create({
     data: {
       shopId: shop.id,
       supplierId: previousOrder.supplierId,
@@ -353,8 +386,12 @@ const reorder = asyncHandler(async (req, res) => {
     },
   });
 
+  const newOrder = req.user.staffId ? await prisma.$transaction(async tx => {
+    checkStaffOrder(await staffOrderPolicy(tx, shop.id), totalAmount);
+    return createReorder(tx);
+  }) : await createReorder(prisma);
   const whatsappMessage = buildWhatsAppOrderMessage(newOrder, shop);
   res.status(201).json({ order: newOrder, whatsappMessage });
 });
 
-module.exports = { prepareOrder, list, create, update, remove, get, cancel, confirmDelivery, reorder, matchByInvoice, updateInvoiceNumber, updateTrackingStatus };
+module.exports = { prepareOrder, quoteExpiry, requireValidQuote, list, create, update, remove, get, cancel, confirmDelivery, reorder, matchByInvoice, updateInvoiceNumber, updateTrackingStatus };

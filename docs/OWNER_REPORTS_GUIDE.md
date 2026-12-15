@@ -15,6 +15,14 @@ Owner reports are available to the merchant owner and staff explicitly granted t
 - **Branch receivables** is also a current balance snapshot. Branch revenue, profit, and expenses use the selected range.
 - **Purchases** in Analytics is a separate receipt-based view of stock received in the selected range. It includes landed product, transport, and other costs, including receipts without a supplier. The **Paid at receipt** figure is only the amount entered when saving the receipt; its method breakdown does not include later settlements. It is not sales revenue, total cash paid, supplier-credit outstanding, or an operating expense. Open **Supplier Balances** for all allocated payments, credits, and aging. See [Purchase Analytics](./PURCHASE_ANALYTICS.md) and [Supplier Purchasing and Payables](./SUPPLIER_PURCHASING_AND_PAYABLES.md).
 
+## Accounting books and statements
+
+The business owner opens **Daily Close → Accounting books** for the selected branch. Verify opening balances and sync devices before enabling automatic posting. Existing books carry forward. New supported sales, purchases, expenses and debt collections post after the branch is enabled. Record corrections through the source transaction and use a manual adjustment for any verified opening balance correction.
+
+**Financial statements** shows profit and loss and cash flow for the selected dates. Trial balance and balance sheet run through the end date. Customer and supplier aging uses today's outstanding balances and due dates. Compare these balances with the journal when the selected end date is today. PDF and Excel use the same figures. With branch access the owner can combine active branches, including transactions between those branches.
+
+Staff Reports access includes operational reports. Accounting books, activation, journal changes, period locks and statement exports are reserved for owners. See [Accounting help](https://www.dukapilot.com/help#accounting-guide) and [Reliability and reconciliation](./RELIABILITY_AND_RECONCILIATION.md).
+
 ## Ranges and comparisons
 
 Date-only filters are interpreted as full calendar dates in `Africa/Dar_es_Salaam`; the end date is inclusive. Dashboard and Profit preset comparisons align with the prior calendar period: today compares with the same local time yesterday, week-to-date with the same weekdays and time last week, and month/quarter/year-to-date with the matching date and time in the prior calendar period. Custom Profit and branch ranges compare with the immediately preceding interval of equal duration.

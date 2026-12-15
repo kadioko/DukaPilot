@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import PurchaseRequests from "./PurchaseRequests";
 import QuoteComparison, { type Selection } from "./QuoteComparison";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -93,9 +94,16 @@ export default function OrdersPage() {
   const [offers, setOffers] = useState<Selection[]>([]);
   const [staff, setStaff] = useState(false);
   const [required, setRequired] = useState(false);
+  const [staffLimit, setStaffLimit] = useState<number | null>(null);
+  const [requireOrder, setRequireOrder] = useState(false);
   const [revision, setRevision] = useState(0);
   const retry = useRef<{ details: string; key: string } | null>(null);
   const requestOnly = staff && required;
+  const goodsTotal = orderItems.reduce((sum, item) => {
+    const price = chosen?.prices[item.productId] ?? item.unitPrice ?? products.find(p => p.id === item.productId)?.buyingPrice;
+    return sum + (price ?? 0) * item.quantity;
+  }, 0);
+  const overLimit = staff && staffLimit !== null && goodsTotal > staffLimit;
   const catalogRequest = useRef(0);
   const cartKey = JSON.stringify(orderItems.map(item => [item.productId, item.quantity]));
   const [note, setNote] = useState("");
@@ -115,10 +123,12 @@ export default function OrdersPage() {
     setLoadError(null);
     const params = statusFilter !== "all" ? `?status=${statusFilter}` : "";
     try {
-      const data = await api.get<{ orders: Order[]; isStaff?: boolean; approvalRequired?: boolean }>(`/orders${params}`);
+      const data = await api.get<{ orders: Order[]; isStaff?: boolean; approvalRequired?: boolean; staffPurchaseLimit?: number | null; requireOrderForStaffReceiving?: boolean }>(`/orders${params}`);
       setOrders(data.orders);
       setStaff(data.isStaff === true);
       setRequired(data.approvalRequired === true);
+      setStaffLimit(data.staffPurchaseLimit ?? null);
+      setRequireOrder(data.requireOrderForStaffReceiving === true);
       setInvoiceDrafts(Object.fromEntries(data.orders.map((order) => [order.id, order.invoiceNumber || ""])));
       setStatusDrafts(Object.fromEntries(data.orders.map((order) => [order.id, order.status])));
     } catch (error) {
@@ -260,6 +270,7 @@ export default function OrdersPage() {
         items: orderItems.map(({ productId, quantity, unitPrice }) => ({
           productId, quantity, unitPrice: chosen?.prices[productId] ?? unitPrice,
         })),
+        quoteExpiresOn: chosen?.expiresOn,
         note: note || undefined,
         invoiceNumber: invoiceNumber.trim() || undefined,
       };
@@ -397,7 +408,9 @@ export default function OrdersPage() {
     <AppShell>
       <div className="max-w-3xl mx-auto pb-24 lg:pb-6">
         <div className="flex items-center justify-between mb-5">
-          <h1 className="text-xl font-bold text-gray-900">{t("orders.title", lang)}</h1>
+          <div><h1 className="text-xl font-bold text-gray-900">{t("orders.title", lang)}</h1>
+            <Link href="/help#purchasing-guide" className="text-sm font-semibold text-brand-800 underline">{lang === "sw" ? "Msaada wa manunuzi" : "Purchasing help"}</Link>
+          </div>
           <button aria-label={t("orders.newOrder", lang)} onClick={openNewOrder}
             className="flex items-center gap-2 bg-brand-600 text-white text-sm font-medium px-4 py-2 rounded-lg">
             <Plus className="w-4 h-4" />
@@ -405,7 +418,7 @@ export default function OrdersPage() {
           </button>
         </div>
 
-        {!loadError && <PurchaseRequests sw={lang === "sw"} staff={staff} required={required} revision={revision} refresh={fetchOrders} />}
+        {!loadError && <PurchaseRequests sw={lang === "sw"} staff={staff} required={required} staffLimit={staffLimit} requireOrder={requireOrder} revision={revision} refresh={fetchOrders} />}
 
         {/* Status filter */}
         <div className="flex gap-2 overflow-x-auto pb-2 mb-4">
@@ -650,13 +663,17 @@ export default function OrdersPage() {
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
               </div>
 
+              {staff && staffLimit !== null && <p className="text-xs text-gray-700">
+                {lang === "sw" ? "Oda yenye thamani inayozidi kikomo hiki inahitaji idhini." : "Orders above this goods total require owner approval."} {formatTZS(staffLimit)}
+                {overLimit && <strong className="block">{lang === "sw" ? "Jumla ya bidhaa imezidi kikomo. Omba idhini." : "The goods total is over the limit. Request approval."}</strong>}
+              </p>}
               <div className="flex gap-2">
                 <button onClick={() => { setShowForm(false); setEditOrder(null); }} className="flex-1 border border-gray-300 text-gray-600 py-2.5 rounded-lg text-sm">{t("common.cancel", lang)}</button>
                 {staff && !editOrder && <button type="button" onClick={() => void handleCreate(true)} disabled={saving || !selectedSupplier || !orderItems.length}
                   className="flex-1 rounded-lg border border-brand-600 p-2 text-sm font-semibold text-brand-800 disabled:opacity-50">
                   {lang === "sw" ? "Omba idhini" : "Request approval"}
                 </button>}
-                {!requestOnly && <button onClick={() => void handleCreate()} disabled={saving || !selectedSupplier || orderItems.length === 0}
+                {!requestOnly && <button onClick={() => void handleCreate()} disabled={overLimit || saving || !selectedSupplier || orderItems.length === 0}
                   className="flex-1 bg-brand-600 text-white py-2.5 rounded-lg text-sm font-medium disabled:opacity-60">
                   {saving ? "..." : (editOrder ? (lang === "sw" ? "Hifadhi mabadiliko" : "Save changes") : t("orders.submit", lang))}
                 </button>}

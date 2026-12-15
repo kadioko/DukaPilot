@@ -158,6 +158,9 @@ test("branch approval protects the selected quote, limits visibility and convert
   }
   assert.equal((await invoke(ctrl.submit, buyer, { ...body, offers: [offer, { ...offer, supplierId: privateSupplier.id }] })).code, 404);
   assert.equal((await invoke(ctrl.submit, buyer, { ...body, offers: [{ ...offer, prices: { [product.id]: 1 } }] })).code, 400);
+  const expiredOffers = [{ ...offer, expiresOn: "2025-01-01" }];
+  assert.equal((await invoke(ctrl.submit, buyer, { ...body, offers: expiredOffers })).code, 409);
+  assert.equal((await invoke(ctrl.submit, buyer, { ...body, offers: [{ ...offer, expiresOn: "2026-02-30" }] })).code, 400);
   const submitted = await invoke(ctrl.submit, buyer, body);
   assert.equal(submitted.code, 201);
   const { id } = submitted.data;
@@ -169,6 +172,10 @@ test("branch approval protects the selected quote, limits visibility and convert
   assert.equal((await invoke(ctrl.decide, buyer, decision, id)).code, 403);
   assert.equal((await invoke(ctrl.decide, other, decision, id)).code, 404);
   assert.equal(await db.order.count({ where: { shopId } }), 0);
+  const pending = await db.purchaseRequest.findUniqueOrThrow({ where: { id } });
+  await db.purchaseRequest.update({ where: { id }, data: { snapshot: { ...pending.snapshot, quotes: expiredOffers } } });
+  assert.equal((await invoke(ctrl.decide, owner, decision, id)).code, 409);
+  await db.purchaseRequest.update({ where: { id }, data: { snapshot: pending.snapshot } });
   const [a, b] = await Promise.all([invoke(ctrl.decide, owner, decision, id), invoke(ctrl.decide, owner, decision, id)]);
   assert.equal(a.data.request.orderId, b.data.request.orderId);
   const made = await db.order.findMany({ where: { shopId } });
@@ -182,6 +189,26 @@ test("branch approval protects the selected quote, limits visibility and convert
   assert.equal((await invoke(ctrl.decide, owner, { status: "REJECTED", reason: "Over budget" }, second.data.id)).code, 200);
   assert.equal((await invoke(ctrl.list, buyer, {}, null, { history: "true" })).data.requests.length, 2);
   assert.equal(await db.order.count({ where: { shopId } }), 1);
+
+  const incoming = require("../src/controllers/stockReceipt.controller");
+  assert.equal((await invoke(ctrl.policy, buyer, { requireOrderForStaffReceiving: false })).code, 403);
+  assert.equal((await invoke(ctrl.policy, owner, { staffPurchaseLimit: -1 })).code, 400);
+  assert.equal((await invoke(ctrl.policy, owner, { enabled: false, staffPurchaseLimit: 2200, requireOrderForStaffReceiving: true })).code, 200);
+  assert.equal((await invoke(orders.create, buyer, { ...body, quoteExpiresOn: "2025-01-01" })).code, 409);
+  const direct = await invoke(orders.create, buyer, body);
+  assert.equal(direct.code, 201);
+  const tooMuch = { ...body, items: [{ productId: product.id, quantity: 3, unitPrice: 1100 }] };
+  assert.equal((await invoke(orders.create, buyer, tooMuch)).code, 403);
+  assert.equal((await invoke(orders.update, buyer, tooMuch, direct.data.order.id)).code, 403);
+  assert.equal((await invoke(orders.reorder, buyer, {}, direct.data.order.id)).code, 403);
+  const receipt = { supplierId: supplier.id, requestKey: randomUUID(), paymentMethod: "CREDIT",
+    paidAtReceipt: 0, items: [{ productId: product.id, quantity: 1, unitCost: 1100 }] };
+  assert.equal((await invoke(incoming.receive, buyer, receipt)).code, 403);
+  assert.equal((await invoke(incoming.receive, buyer, { ...receipt, sourceOrderId: direct.data.order.id })).code, 201);
+  assert.equal((await invoke(incoming.receive, owner, { ...receipt, requestKey: randomUUID() })).code, 201);
+  const otherPolicy = (await invoke(orders.list, other)).data;
+  assert.equal(otherPolicy.staffPurchaseLimit, null);
+  assert.equal(otherPolicy.requireOrderForStaffReceiving, false);
 });
 
 test("collection snapshots preserve variances and require independent sign-off on the latest unchanged revision", async () => {
@@ -541,4 +568,63 @@ test("a payment racing activation waits and posts to the newly enabled books", a
   await Promise.all([activating, payment]);
   assert.equal(waiting, true);
   assert.equal((await net()).BANK, 500);
+});
+
+test("authenticated accounting and purchasing routes enforce actor, branch and granted permissions", async () => {
+  const express = require("express");
+  const jwt = require("jsonwebtoken");
+  const previousSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = "local-reconciliation-permissions-fixture";
+  const shop = await db.shop.create({ data: { user: { create: { name: "Owner", phone: randomUUID(), pin: "test", role: "ADMIN" } },
+    name: "Route permissions", location: "TZ", referralCode: randomUUID(), plan: "PRO", isActive: true,
+    subscriptionEndsAt: new Date(Date.now() + 86400000) } });
+  const branch = await db.shop.create({ data: { parentShopId: shop.id, name: "Branch", location: "TZ", referralCode: randomUUID() } });
+  const unrelated = await db.shop.create({ data: { user: { create: { name: "Other owner", phone: randomUUID(), pin: "test" } },
+    name: "Other business", location: "TZ", referralCode: randomUUID() } });
+  const buyer = await db.staffMember.create({ data: { name: "Buyer", shopId: shop.id, canManageStock: true, canViewReports: true, canManageCashSessions: true } });
+  const manager = await db.staffMember.create({ data: { name: "Delegate", shopId: shop.id, canManageStaff: true } });
+  const stock = await db.staffMember.create({ data: { name: "Stock only", shopId: shop.id, canManageStock: true } });
+  const app = express();
+  app.use(express.json());
+  app.use("/journal", require("../src/routes/journal.routes"));
+  app.use("/orders", require("../src/routes/order.routes"));
+  app.use("/receiving", require("../src/routes/stockReceipt.routes"));
+  app.use("/reports", require("../src/routes/report.routes"));
+  app.use("/staff", require("../src/routes/staff.routes"));
+  app.use((error, req, res, next) => res.status(error.status || 500).json({ error: error.message }));
+  const server = await new Promise(resolve => { const listener = app.listen(0, "127.0.0.1", () => resolve(listener)); });
+  try {
+    const ownerToken = jwt.sign({ userId: shop.userId, sessionVersion: 1 }, process.env.JWT_SECRET);
+    const staffToken = member => jwt.sign({ userId: shop.userId, staffId: member.id, sessionVersion: 1 }, process.env.JWT_SECRET);
+    const call = async (path, token, { branchId, method = "GET", data = {} } = {}) => {
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = "Bearer " + token;
+      if (branchId) headers["x-dukapilot-branch"] = branchId;
+      return (await fetch("http://127.0.0.1:" + server.address().port + path, {
+        headers, method, body: method === "GET" ? undefined : JSON.stringify(data),
+      })).status;
+    };
+    assert.equal(await call("/journal"), 401);
+    assert.equal(await call("/journal", ownerToken, { branchId: branch.id }), 200);
+    assert.equal(await call("/journal", ownerToken, { branchId: unrelated.id }), 403);
+    for (const [method, path] of [["GET", ""], ["GET", "/opening"], ["GET", "/statements"],
+      ["POST", ""], ["POST", "/enable"], ["POST", "/close"]]) {
+      assert.equal(await call("/journal" + path, staffToken(buyer), { method }), 403);
+    }
+    assert.equal(await call("/reports/admin", ownerToken), 200);
+    assert.equal(await call("/reports/admin", staffToken(buyer)), 403);
+    assert.equal(await call("/orders/requests", staffToken(buyer)), 200);
+    assert.equal(await call("/orders/requests", staffToken(buyer), { branchId: branch.id }), 403);
+    assert.equal(await call("/orders/requests", staffToken(stock)), 403);
+    assert.equal(await call("/staff/" + manager.id, staffToken(manager), { method: "PATCH", data: { canViewReports: true } }), 403);
+    assert.equal(await call("/staff/" + buyer.id, staffToken(manager), { method: "PATCH", data: { pin: "1357", phone: "0711112233" } }), 403);
+    assert.equal(await call("/staff", staffToken(manager), { method: "POST", data: { name: "Overreach", phone: "0711112233", role: "MANAGER" } }), 403);
+    assert.equal(await call("/staff/" + manager.id, staffToken(manager), { method: "PATCH", data: { name: "Same access" } }), 200);
+    assert.equal(await call("/receiving", staffToken(stock)), 403);
+    assert.equal(await call("/orders/approval-policy", staffToken(buyer), { method: "PATCH" }), 403);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  }
 });

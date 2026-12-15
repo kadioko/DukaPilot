@@ -38,11 +38,25 @@ login** and confirm. This removes the login credentials and frees the phone
 number for reuse; it does not erase sales, shift, or audit history. See
 [Product Promotions and Staff Login Removal](./PRODUCT_PROMOTIONS_AND_STAFF_REMOVAL.md).
 
+Staff with **Manage Staff** can manage logins in their branch when the target account’s permissions are within their own. Only the owner can grant broader access or manage a staff account labeled Owner.
+
+## Accounting and purchasing access
+
+| Action | Access |
+| --- | --- |
+| Accounting books, automatic posting, journal changes, period locks and financial statement exports | Business owner for their own branch |
+| Collection review and sign-off | Owner, or assigned staff with Manage team shifts and Reports. The person who saved a review needs a different authorized reviewer to sign it off. |
+| Supplier orders, requests and receiving | Owner, or assigned staff with Manage Stock and Reports |
+| Change purchasing controls or decide a purchase request | Business owner. Staff see their own requests within their assigned branch. |
+| Resolve a subscription payment report | Platform administrator |
+
+An owner can require approval for each staff order or set a goods-value limit for direct orders. A separate branch setting can require staff to match a supplier order when receiving stock. See [Supplier Purchasing and Payables](./SUPPLIER_PURCHASING_AND_PAYABLES.md).
+
 ## Cashier Daily Close
 
 When a cashier has **Sell** permission, they can open a Daily Close cash session, record the opening cash, and close only their own session. DukaPilot reconciles that session's cash sales, cash debt collections, and cash expenses against the amount they count in the drawer. A cashier cannot close another staff member's session.
 
-In Sales History, staff without **Reports** permission see only sales recorded by their own staff account. The owner sees all business sales. Granting **Reports** lets a staff member see the full sales history and financial reporting; keep it disabled for cashiers who should not see the owner's figures.
+In Sales History, staff without **Reports** permission see only sales recorded by their own staff account. The owner sees all business sales. Granting **Reports** lets a staff member see the full sales history and operational reporting; keep it disabled for cashiers who should not see the owner's figures.
 
 Sales History can be searched by receipt number, customer name, or phone, and filtered by date range, payment method, and sale status. Filters apply to the paginated results; clearing them restores the default history view.
 
