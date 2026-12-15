@@ -42,6 +42,7 @@ async function anonymizeMerchantAccount(userId) {
     await tx.offlineSyncEvent.deleteMany({ where: { shopId: { in: shopIds } } });
     await tx.assistantAction.deleteMany({ where: { shopId: { in: shopIds } } });
     await tx.shopSupportNote.deleteMany({ where: { shopId: { in: shopIds } } });
+    await tx.supplierQuoteRequest.deleteMany({ where: { shopId: { in: shopIds } } });
 
     await tx.staffMember.updateMany({
       where: { shopId: { in: shopIds } },
@@ -136,6 +137,7 @@ async function anonymizeMerchantAccount(userId) {
       data: anonymizedShopData,
     });
     if (user.supplier) {
+      await tx.supplierQuoteRequest.deleteMany({ where: { supplierId: user.supplier.id } });
       await tx.supplierCatalogProduct.updateMany({ where: { supplierId: user.supplier.id }, data: { name: "Deleted supplier product", sku: null, note: null, isAvailable: false } });
       await tx.supplier.update({ where: { id: user.supplier.id }, data: { name: "Deleted supplier", phone: `deleted-${user.supplier.id}`, address: null, verificationStatus: "REJECTED", verifiedAt: null, adminNotes: null, createdByShopId: null, userId: null } });
     }

@@ -206,6 +206,18 @@ test("branch approval protects the selected quote, limits visibility and convert
   assert.equal((await invoke(incoming.receive, buyer, receipt)).code, 403);
   assert.equal((await invoke(incoming.receive, buyer, { ...receipt, sourceOrderId: direct.data.order.id })).code, 201);
   assert.equal((await invoke(incoming.receive, owner, { ...receipt, requestKey: randomUUID() })).code, 201);
+  const { performance } = require("../src/controllers/supplierPerformance.controller");
+  const today = require("../src/lib/businessTime").tanzaniaDateKey();
+  const period = { from: today, through: today };
+  await db.order.update({ where: { id: direct.data.order.id }, data: { createdAt: new Date(today + "T00:00:00+03:00") } });
+  const performanceResult = await invoke(performance, buyer, {}, null, period);
+  assert.equal(performanceResult.code, 200);
+  assert.equal(performanceResult.data.suppliers[0].name, supplier.name);
+  assert.equal(performanceResult.data.suppliers[0].orders, 2);
+  assert.equal(performanceResult.data.suppliers[0].measured, 1);
+  assert.equal(performanceResult.data.suppliers[0].receivedValue, "2200");
+  assert.deepEqual((await invoke(performance, other, {}, null, period)).data.suppliers, []);
+  assert.equal((await invoke(performance, owner, {}, null, { ...period, from: "2020-01-01" })).code, 400);
   const otherPolicy = (await invoke(orders.list, other)).data;
   assert.equal(otherPolicy.staffPurchaseLimit, null);
   assert.equal(otherPolicy.requireOrderForStaffReceiving, false);
@@ -589,6 +601,7 @@ test("authenticated accounting and purchasing routes enforce actor, branch and g
   app.use("/journal", require("../src/routes/journal.routes"));
   app.use("/orders", require("../src/routes/order.routes"));
   app.use("/receiving", require("../src/routes/stockReceipt.routes"));
+  app.use("/suppliers", require("../src/routes/supplier.routes"));
   app.use("/reports", require("../src/routes/report.routes"));
   app.use("/staff", require("../src/routes/staff.routes"));
   app.use((error, req, res, next) => res.status(error.status || 500).json({ error: error.message }));
@@ -596,14 +609,13 @@ test("authenticated accounting and purchasing routes enforce actor, branch and g
   try {
     const ownerToken = jwt.sign({ userId: shop.userId, sessionVersion: 1 }, process.env.JWT_SECRET);
     const staffToken = member => jwt.sign({ userId: shop.userId, staffId: member.id, sessionVersion: 1 }, process.env.JWT_SECRET);
-    const call = async (path, token, { branchId, method = "GET", data = {} } = {}) => {
+    const request = async (path, token, { branchId, method = "GET", data = {} } = {}) => {
       const headers = { "Content-Type": "application/json" };
       if (token) headers.Authorization = "Bearer " + token;
       if (branchId) headers["x-dukapilot-branch"] = branchId;
-      return (await fetch("http://127.0.0.1:" + server.address().port + path, {
-        headers, method, body: method === "GET" ? undefined : JSON.stringify(data),
-      })).status;
+      return fetch("http://127.0.0.1:" + server.address().port + path, { headers, method, body: method === "GET" ? undefined : JSON.stringify(data) });
     };
+    const call = async (...args) => (await request(...args)).status;
     assert.equal(await call("/journal"), 401);
     assert.equal(await call("/journal", ownerToken, { branchId: branch.id }), 200);
     assert.equal(await call("/journal", ownerToken, { branchId: unrelated.id }), 403);
@@ -616,11 +628,38 @@ test("authenticated accounting and purchasing routes enforce actor, branch and g
     assert.equal(await call("/orders/requests", staffToken(buyer)), 200);
     assert.equal(await call("/orders/requests", staffToken(buyer), { branchId: branch.id }), 403);
     assert.equal(await call("/orders/requests", staffToken(stock)), 403);
+    assert.equal(await call("/orders/supplier-performance", staffToken(stock)), 403);
     assert.equal(await call("/staff/" + manager.id, staffToken(manager), { method: "PATCH", data: { canViewReports: true } }), 403);
     assert.equal(await call("/staff/" + buyer.id, staffToken(manager), { method: "PATCH", data: { pin: "1357", phone: "0711112233" } }), 403);
     assert.equal(await call("/staff", staffToken(manager), { method: "POST", data: { name: "Overreach", phone: "0711112233", role: "MANAGER" } }), 403);
     assert.equal(await call("/staff/" + manager.id, staffToken(manager), { method: "PATCH", data: { name: "Same access" } }), 200);
     assert.equal(await call("/receiving", staffToken(stock)), 403);
+    const supplier = await db.supplier.create({ data: { name: "Quote supplier", phone: randomUUID(),
+      user: { create: { name: "Supplier", phone: randomUUID(), pin: "test", role: "SUPPLIER" } } } });
+    const wrongSupplier = await db.user.create({ data: { name: "Another supplier", phone: randomUUID(), pin: "test", role: "SUPPLIER" } });
+    const product = await db.product.create({ data: { name: "Rice", shopId: shop.id, buyingPrice: 800, sellingPrice: 1000 } });
+    const tokenFor = userId => jwt.sign({ userId, sessionVersion: 1 }, process.env.JWT_SECRET);
+    const quoteBody = { supplierId: supplier.id, requestKey: randomUUID(), items: [{ productId: product.id, quantity: 2 }] };
+    const createQuote = { method: "POST", data: quoteBody };
+    const created = await request("/orders/quote-requests", staffToken(buyer), createQuote);
+    assert.equal(created.status, 201);
+    const { request: quote } = await created.json();
+    assert.equal(await call("/orders/quote-requests", staffToken(buyer), createQuote), 200);
+    assert.equal(await call("/orders/quote-requests", staffToken(buyer), { ...createQuote,
+      data: { ...quoteBody, items: [{ productId: product.id, quantity: 3 }] } }), 409);
+    const replyPath = "/suppliers/portal/quote-requests/" + quote.id + "/reply";
+    const offer = { method: "POST", data: { prices: [700], delivery: 100 } };
+    assert.equal(await call(replyPath, tokenFor(wrongSupplier.id), offer), 404);
+    assert.equal(await call(replyPath, ownerToken, offer), 403);
+    const portal = await request("/suppliers/portal/quote-requests", tokenFor(supplier.userId));
+    assert.equal(portal.status, 200);
+    assert.equal((await portal.json()).requests[0].lines[0].quantity, 2);
+    assert.equal(await call(replyPath, tokenFor(supplier.userId), offer), 201);
+    assert.equal(await call(replyPath, tokenFor(supplier.userId), offer), 200);
+    assert.equal(await call(replyPath, tokenFor(supplier.userId), { ...offer, data: { prices: [750], delivery: 100 } }), 409);
+    const received = await request("/orders/quote-requests/" + quote.id, ownerToken);
+    assert.equal((await received.json()).request.response.total, 1500);
+    assert.equal(await call("/orders/quote-requests/" + quote.id, ownerToken, { branchId: branch.id }), 404);
     assert.equal(await call("/orders/approval-policy", staffToken(buyer), { method: "PATCH" }), 403);
   } finally {
     await new Promise(resolve => server.close(resolve));

@@ -58,6 +58,7 @@ const list = asyncHandler(async (req, res) => {
       verifiedAt: true,
       ...(req.user.role === "ADMIN" ? { adminNotes: true } : {}),
       createdByShopId: true,
+      userId: true,
       _count: {
         select: {
           products: shopId ? { where: { shopId } } : true,
@@ -76,7 +77,8 @@ const list = asyncHandler(async (req, res) => {
     ...suppliers.filter((supplier) => supplier.createdByShopId !== shopId && isSharedDemoSupplier(supplier)),
   ] : suppliers;
   const response = {
-    suppliers: orderedSuppliers.map((supplier) => ({
+    suppliers: orderedSuppliers.map(({ userId, ...supplier }) => ({
+      acceptsPortalQuotes: Boolean(userId),
       ...supplier,
       // Shared suppliers can be browsed by every merchant, but only an admin
       // or the shop that created a private entry can change its details.

@@ -52,6 +52,16 @@ Orders, receiving, and supplier balances require the active shop/branch, an acti
 
 Run `npm run test:supplier-payables` and `npm run test:stock-receipt` in `backend` for focused checks. Run `npm run test:postgres-integrity` against an explicitly local test database to exercise actual partial receipts, payment corrections, return status history, concurrency, stock movements, retries, and branch isolation. Apply pending migrations in order, including `20261016001000_supplier_payables`, `20261016002000_stock_receipt_payment_corrections`, `20261016003000_order_invoice_reference`, `20261016004000_supplier_refund_settlements`, and `20261016005000_supplier_return_handoff_tracking`, before deploying the corresponding UI/backend.
 
+## Supplier performance and payment across receipts
+
+Open **Supplier orders → Supplier performance** to compare supplier activity in the selected branch over up to 366 days. Orders are counted by creation date and show current status. Receipts are counted by receipt date and exclude voids. Received value uses landed costs. Days to first receipt is an average over orders with a linked receipt by the end date. The number in parentheses shows the orders used in that average.
+
+In **Supplier Balances**, start a payment against an outstanding receipt and open **Include other receipts**. Use **Next receipts** or **Previous receipts** to add more bills for the same supplier. Check the combined amount before saving one payment. DukaPilot rechecks the outstanding balance of every receipt when saving.
+
+## Quote requests in the supplier portal
+
+For a supplier linked to a DukaPilot supplier account, select **Send quote request to portal** in the quote comparison. The request contains the items and quantities. The supplier opens **Quote requests** in their portal, enters prices, delivery, validity and any terms, and submits one reply. The buyer can use **Check for supplier reply** in the open comparison to fill in the costs, or select **Use reply to prepare order** in **Sent quote requests**. Portal quote requests are available to business accounts. The order remains a separate action. Ask for a new quote if the supplier's terms change. For suppliers without a linked account, send a WhatsApp enquiry.
+
 ## Quote expiry and branch approval limits
 
 Open **Supplier orders → Request and compare quotes** after adding items and quantities. Select a supplier to open a WhatsApp enquiry, or use **Copy request**. The merchant sends the enquiry and enters the supplier's quote, including unit price, delivery and any valid-through date. The selected quote is checked through the end of that date in Tanzania. If it expires before approval, obtain a fresh quote and submit a new request.

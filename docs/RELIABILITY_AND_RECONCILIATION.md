@@ -82,6 +82,6 @@ The request can be opened in WhatsApp with the selected supplier or copied. The 
 
 ## Next milestones
 
-1. Add supplier-submitted quotes with a tracked enquiry link, supplier performance and payment allocation across receipt pages.
+1. Verify supplier portal quote requests with participating buyers and suppliers.
 2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Extend discrepancy checks to physical stock, bank statements and mobile money.
-3. Extend payment allocation across receipt pages. Validate production backup recovery and alert delivery separately from synthetic CI checks.
+3. Validate production backup recovery, alert delivery and load separately from synthetic CI checks.

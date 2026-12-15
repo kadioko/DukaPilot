@@ -830,7 +830,7 @@ test("inventory makes unavailable summary counts explicit and allows recovery", 
 
 test("compare supplier quotes before placing an order and invalidate changed quantities", async ({ page }) => {
   const posted: unknown[] = [];
-  const suppliers = [{ id: "a", name: "Alpha", phone: "0712345678" }, { id: "b", name: "Beta" }];
+  const suppliers = [{ id: "a", name: "Alpha", phone: "0712345678", acceptsPortalQuotes: true }, { id: "b", name: "Beta" }];
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/*api/**", async route => {
     const url = new URL(route.request().url());
@@ -843,6 +843,13 @@ test("compare supplier quotes before placing an order and invalidate changed qua
       }
       return route.fulfill({ json: { orders: [] } });
     }
+    if (path.endsWith("/orders/quote-requests") && route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toMatchObject({ supplierId: "a", items: [{ productId: "rice", quantity: 1 }] });
+      return route.fulfill({ json: { request: { id: "quote", response: null } } });
+    }
+    if (path.endsWith("/orders/quote-requests/quote")) return route.fulfill({ json: { request: {
+      id: "quote", response: { prices: [2000], delivery: 0, note: "Delivery tomorrow" },
+    } } });
     if (path.endsWith("/suppliers")) return route.fulfill({ json: { suppliers } });
     if (path.includes("/suppliers/")) return route.fulfill({ json: { supplier: { catalogProducts: [] } } });
     if (path.endsWith("/products")) return route.fulfill({ json: { products: url.searchParams.has("search") ? [] : [
@@ -864,7 +871,12 @@ test("compare supplier quotes before placing an order and invalidate changed qua
     await page.getByLabel("Price per kg").fill(price);
     await page.getByLabel("Delivery (TZS)").fill(delivery);
   };
-  await bid("a", "2000", "0");
+  await page.getByRole("combobox", { name: /Quote from/ }).selectOption("a");
+  await page.getByRole("button", { name: "Send quote request to portal" }).click();
+  await expect(page.getByText("Awaiting a reply in the supplier portal.")).toBeVisible();
+  await page.getByRole("button", { name: "Check for supplier reply" }).click();
+  await expect(page.getByText(/Delivery tomorrow/)).toBeVisible();
+  await expect(page.getByLabel("Price per kg")).toHaveValue("2,000");
   await expect(page.getByRole("link", { name: "Open quote request in WhatsApp" })).toHaveAttribute("href", /^https:\/\/wa\.me\/255712345678\?text=/);
   await page.getByLabel("Valid through (optional)").fill("2025-01-01");
   await expect(page.getByRole("button", { name: "Use quote from Alpha" })).toBeDisabled();
@@ -953,4 +965,32 @@ test("staff request approval with quotes, owner reviews and converts once on mob
   await page.getByRole("button", { name: "Approve and create order" }).click();
   await expect(page.getByText("No requests here.")).toBeVisible();
   expect(decisions).toBe(1);
+});
+
+test("supplier performance shows received value and delivery history in the selected period", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let requested = "";
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/auth/me")) return route.fulfill({ json: { user: {
+      id: "owner", role: "MERCHANT", language: "en", name: "Owner", shop: { id: "branch", name: "Shop" },
+    } } });
+    if (url.pathname.endsWith("/orders/supplier-performance")) {
+      requested = url.searchParams.get("from") || "";
+      return route.fulfill({ json: { suppliers: [{ id: "supplier", name: "Kiboko Traders",
+        orders: 3, delivered: 2, cancelled: 1, measured: 2, averageFirstReceiptDays: 1.5,
+        receipts: 4, receivedValue: "35000" }], more: false } });
+    }
+    if (url.pathname.endsWith("/orders")) return route.fulfill({ json: { orders: [] } });
+    if (url.pathname.endsWith("/suppliers")) return route.fulfill({ json: { suppliers: [] } });
+    if (url.pathname.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    return route.fulfill({ json: { items: [], products: [], unreadCount: 0 } });
+  });
+  await page.goto("/orders");
+  await page.getByText("Supplier performance", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Kiboko Traders" })).toBeVisible();
+  await expect(page.getByText("TZS 35,000")).toBeVisible();
+  await expect(page.getByText("1.5 (2)", { exact: true })).toBeVisible();
+  await page.getByLabel("From", { exact: true }).fill("2026-12-01");
+  await expect.poll(() => requested).toBe("2026-12-01");
 });
