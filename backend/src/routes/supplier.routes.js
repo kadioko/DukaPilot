@@ -8,6 +8,9 @@ router.use(authenticate);
 
 // Supplier portal routes must be declared before /:id so "portal" is not treated as a supplier id.
 router.get("/portal/orders", requireRole("SUPPLIER", "ADMIN"), supplierOrdersValidation, ctrl.myOrders);
+const quotes = require("../controllers/supplierQuoteRequest.controller");
+router.get("/portal/quote-requests", requireRole("SUPPLIER"), quotes.inbox);
+router.post("/portal/quote-requests/:id/reply", requireRole("SUPPLIER"), quotes.reply);
 router.get("/portal/dashboard", requireRole("SUPPLIER", "ADMIN"), ctrl.supplierDashboard);
 router.patch("/portal/orders/:orderId/status", requireRole("SUPPLIER", "ADMIN"), supplierOrderStatusValidation, ctrl.updateOrderStatus);
 router.get("/portal/products", requireRole("SUPPLIER", "ADMIN"), ctrl.listPortalProducts);

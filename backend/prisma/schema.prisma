@@ -264,6 +264,7 @@ model Shop {
   sales                          Sale[]
   saleReturns                    SaleReturn[]
   saleReturnReversals            SaleReturnReversal[]
+  supplierQuoteRequests           SupplierQuoteRequest[]
   orders                         Order[]
   requirePurchaseApproval        Boolean                        @default(false)
   staffPurchaseLimit             Int?
@@ -766,6 +767,7 @@ model Supplier {
   products           Product[]
   quotationItems     QuotationItem[]
   catalogProducts    SupplierCatalogProduct[]
+  quoteRequests      SupplierQuoteRequest[]
   orders             Order[]
   stockReceipts      StockReceipt[]
   supplierPayments   SupplierPayment[]
@@ -1622,6 +1624,25 @@ model JournalEntry {
   @@index([shopId, day, createdAt])
   @@index([shopId, sourceType, sourceId])
   @@map("journal_entries")
+}
+
+model SupplierQuoteRequest {
+  id            String    @id @default(cuid())
+  shopId        String
+  shop          Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  supplierId    String
+  supplier      Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  requestKey    String
+  requestedBy   String
+  lines         Json
+  createdAt     DateTime  @default(now())
+  response      Json?
+  respondedAt   DateTime?
+
+  @@unique([shopId, requestKey])
+  @@index([shopId, createdAt])
+  @@index([supplierId, createdAt])
+  @@map("supplier_quote_requests")
 }
 
 model PurchaseRequest {

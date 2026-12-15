@@ -11,6 +11,11 @@ router.use(requirePermission("canViewReports"));
 router.use(requireActiveSubscription);
 
 router.get("/", orderListValidation, ctrl.list);
+router.get("/supplier-performance", require("../controllers/supplierPerformance.controller").performance);
+const quotes = require("../controllers/supplierQuoteRequest.controller");
+router.get("/quote-requests", quotes.sent);
+router.post("/quote-requests", quotes.create);
+router.get("/quote-requests/:id", quotes.get);
 router.get("/match", orderMatchValidation, ctrl.matchByInvoice);
 const purchases = require("../controllers/purchaseRequest.controller");
 router.get("/requests", purchases.list);

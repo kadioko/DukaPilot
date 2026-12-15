@@ -1,5 +1,7 @@
 "use client";
 import Link from "next/link";
+import SentQuoteRequests, { type SentRequest } from "./SentQuoteRequests";
+import SupplierPerformance from "./SupplierPerformance";
 import PurchaseRequests from "./PurchaseRequests";
 import QuoteComparison, { type Selection } from "./QuoteComparison";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -334,6 +336,19 @@ export default function OrdersPage() {
     setProductSearch("");
   }
 
+  function useSavedQuote(request: SentRequest) {
+    if (!request.response) return;
+    const { response } = request;
+    const prices = Object.fromEntries(request.lines.map((line, i) => [line.productId, response.prices[i]]));
+    const offer = { supplierId: request.supplierId, prices, delivery: response.delivery, total: response.total,
+      expiresOn: response.expiresOn || undefined };
+    openNewOrder();
+    setOrderItems(request.lines.map(line => ({ ...line, unitPrice: prices[line.productId] })));
+    setChosen(offer);
+    setOffers([offer]);
+    void selectSupplier(request.supplierId);
+  }
+
   async function openEditOrder(order: Order) {
     setChosen(null);
     setEditOrder(order);
@@ -418,6 +433,8 @@ export default function OrdersPage() {
           </button>
         </div>
 
+        {!loadError && <SupplierPerformance />}
+        {!loadError && <SentQuoteRequests onUse={useSavedQuote} />}
         {!loadError && <PurchaseRequests sw={lang === "sw"} staff={staff} required={required} staffLimit={staffLimit} requireOrder={requireOrder} revision={revision} refresh={fetchOrders} />}
 
         {/* Status filter */}

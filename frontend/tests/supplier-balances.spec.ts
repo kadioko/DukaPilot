@@ -140,12 +140,16 @@ test("one supplier payment splits across receipts and preserves its key on retry
       return route.fulfill({ status: posted.length === 1 ? 409 : 201, json: posted.length === 1 ? { error: "Retry this" } : { payment: { id: "paid" } } });
     }
     if (url.includes("/supplier-payables/s1/receipts")) {
-      const receipts = [1200, 700, -200].map((balance, i) => ({
+      const receiptPage = Number(new URL(url).searchParams.get("page"));
+      const receipts = (receiptPage === 1 ? [1200, 700, -200] : [600]).map((balance, index) => {
+        const i = receiptPage === 1 ? index : index + 3;
+        return {
         id: "r" + i, invoiceNumber: "INV-" + i, supplier: { id: "s1", name: "Supplier A" },
         balance, totalLandedCost: 1500, paidAtReceipt: 1500 - balance, paymentMethod: "BANK",
         receivedAt: "2026-10-10T08:00:00Z", credits: [], paymentAllocations: [], items: [], paymentCorrections: [],
-      }));
-      return route.fulfill({ json: { receipts, pagination: { page: 1, totalPages: 1 } } });
+        };
+      });
+      return route.fulfill({ json: { receipts, pagination: { page: receiptPage, totalPages: 2 } } });
     }
     if (url.includes("/supplier-payables?")) return route.fulfill({ json: {
       suppliers: [{ id: "s1", name: "Supplier A", balance: 1700, current: 1900, days31To60: 0, days61To90: 0, over90: 0, receiptCount: 3 }],
@@ -157,12 +161,16 @@ test("one supplier payment splits across receipts and preserves its key on retry
   await page.getByRole("button", { name: /Supplier A/ }).click();
   await page.getByRole("button", { name: "Record payment" }).first().click();
   await page.getByLabel("Amount (TZS)").fill("1000");
-  await page.getByText("Include other receipts on this page").click();
+  await page.getByText("Include other receipts", { exact: true }).click();
   await expect(page.getByLabel("Pay INV-2")).toHaveCount(0);
   await page.getByLabel("Pay INV-1").fill("800");
   await page.getByRole("button", { name: "Save record" }).click();
   expect(posted).toHaveLength(0);
   await page.getByLabel("Pay INV-1").fill("500");
+  await page.getByRole("button", { name: "Next receipts" }).click();
+  await page.getByLabel("Pay INV-3").fill("300");
+  await page.getByRole("button", { name: "Previous receipts" }).click();
+  await expect(page.getByLabel("Pay INV-1")).toHaveValue("500");
   await page.getByLabel("Payment method").selectOption("BANK");
   await page.getByRole("button", { name: "Save record" }).click();
   await expect.poll(() => posted.length).toBe(1);
@@ -170,7 +178,7 @@ test("one supplier payment splits across receipts and preserves its key on retry
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(posted).toHaveLength(2);
   expect(posted[0]).toEqual(posted[1]);
-  expect(posted[0]).toMatchObject({ amount: 1500, paymentMethod: "BANK", allocations: [
-    { stockReceiptId: "r0", amount: 1000 }, { stockReceiptId: "r1", amount: 500 },
+  expect(posted[0]).toMatchObject({ amount: 1800, paymentMethod: "BANK", allocations: [
+    { stockReceiptId: "r0", amount: 1000 }, { stockReceiptId: "r1", amount: 500 }, { stockReceiptId: "r3", amount: 300 },
   ] });
 });

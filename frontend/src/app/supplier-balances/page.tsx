@@ -65,7 +65,7 @@ export default function SupplierBalancesPage() {
   const [statusCreditId, setStatusCreditId] = useState("");
   const [returnStatus, setReturnStatus] = useState<ReturnStatus>("HANDED_OVER");
   const receiptRequest = useRef(0);
-  const [extraAmounts, setExtraAmounts] = useState<Record<string, string>>({});
+  const [extraAmounts, setExtraAmounts] = useState<Record<string, { amount: string; maximum: number }>>({});
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("CASH");
   const [reference, setReference] = useState("");
@@ -149,8 +149,9 @@ export default function SupplierBalancesPage() {
   const otherBills = mode === "payment" && selectedReceipt
     ? receipts.filter((bill) => bill.id !== selectedReceipt.id && bill.balance > 0 && (!bill.supplier || bill.supplier.id === expanded))
     : [];
-  const extraAllocations = otherBills.filter((bill) => extraAmounts[bill.id] && Number(extraAmounts[bill.id]) !== 0)
-    .map((bill) => ({ stockReceiptId: bill.id, amount: Number(extraAmounts[bill.id]), maximum: bill.balance }));
+  const extraAllocations = Object.entries(extraAmounts).filter(([, value]) => Number(value.amount) !== 0)
+    .map(([stockReceiptId, value]) => ({ stockReceiptId, amount: Number(value.amount),
+      maximum: otherBills.find(bill => bill.id === stockReceiptId)?.balance ?? value.maximum }));
   const paymentTotal = Number(amount) + extraAllocations.reduce((sum, allocation) => sum + allocation.amount, 0);
 
   async function submit() {
@@ -258,18 +259,34 @@ export default function SupplierBalancesPage() {
       <div className="mb-4 flex items-center justify-between"><h2 id="supplier-transaction-title" className="text-lg font-bold text-gray-950">{mode === "payment" ? (sw ? "Malipo kwa supplier" : "Supplier payment") : mode === "refund" ? (sw ? "Rejesho la fedha kutoka supplier" : "Supplier refund received") : mode === "return" ? (sw ? "Rudisha bidhaa" : "Return stock") : mode === "returnStatus" ? (sw ? "Fuatilia marejesho" : "Track supplier return") : (sw ? "Rekodi credit note" : "Record credit note")}</h2><button type="button" onClick={() => setMode(null)} aria-label={sw ? "Funga" : "Close"} className="min-h-10 min-w-10 rounded-lg border border-gray-300 text-gray-600">×</button></div>
       <p className="mb-4 text-sm text-gray-600">{selectedReceipt.invoiceNumber || `#${selectedReceipt.id.slice(-7).toUpperCase()}`} · {sw ? "Salio" : "Balance"}: {formatTZS(selectedReceipt.balance)}</p>
       {mode === "payment" || mode === "refund" ? <><label className="mb-3 grid gap-1 text-sm font-medium"><span>{sw ? "Kiasi (TZS)" : "Amount (TZS)"}</span><CurrencyInput value={amount} onChange={setAmount} className="min-h-11 rounded-lg border border-gray-300 px-3 py-2" /></label>
-        {mode === "payment" && otherBills.length > 0 && <>
+        {mode === "payment" && (otherBills.length > 0 || receiptTotalPages > 1 || extraAllocations.length > 0) && <>
           <details className="mb-3 rounded-lg border border-gray-200 px-3 py-2">
-            <summary className="cursor-pointer py-1 text-sm font-semibold text-brand-800">{sw ? "Lipa risiti nyingine za ukurasa huu" : "Include other receipts on this page"}</summary>
+            <summary className="cursor-pointer py-1 text-sm font-semibold text-brand-800">{sw ? "Jumuisha risiti nyingine" : "Include other receipts"}</summary>
             <div className="mt-2 space-y-3">{otherBills.map((bill) => {
               const label = bill.invoiceNumber || "#" + bill.id.slice(-7).toUpperCase();
               return <label key={bill.id} className="grid gap-1 text-sm">
                 <span>{label} · {formatTZS(bill.balance)}</span>
-                <CurrencyInput aria-label={(sw ? "Lipa " : "Pay ") + label} value={extraAmounts[bill.id] ?? ""}
-                  placeholder="0" onChange={(value) => setExtraAmounts((prev) => ({ ...prev, [bill.id]: value }))}
+                <CurrencyInput aria-label={(sw ? "Lipa " : "Pay ") + label} value={extraAmounts[bill.id]?.amount ?? ""}
+                  placeholder="0" onChange={(value) => setExtraAmounts((prev) => ({ ...prev, [bill.id]: { amount: value, maximum: bill.balance } }))}
                   className="min-h-11 rounded-lg border border-gray-300 px-3" />
               </label>;
             })}</div>
+            {receiptTotalPages > 1 && <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              <button type="button" disabled={receiptPage <= 1 || receiptLoading || saving} className="rounded border px-2 py-1 disabled:opacity-40"
+                onClick={() => expanded && loadReceiptPage(expanded, receiptPage - 1)}>{sw ? "Risiti za nyuma" : "Previous receipts"}</button>
+              <span>{receiptPage} / {receiptTotalPages}</span>
+              <button type="button" disabled={receiptPage >= receiptTotalPages || receiptLoading || saving} className="rounded border px-2 py-1 disabled:opacity-40"
+                onClick={() => expanded && loadReceiptPage(expanded, receiptPage + 1)}>{sw ? "Risiti zinazofuata" : "Next receipts"}</button>
+            </div>}
+            {extraAllocations.filter(item => !otherBills.some(bill => bill.id === item.stockReceiptId)).map(item =>
+              <div key={item.stockReceiptId} className="mt-2 flex flex-wrap justify-between gap-2 text-xs">
+                <span>#{item.stockReceiptId.slice(-7).toUpperCase()} · {formatTZS(item.amount)}</span>
+                <button type="button" className="font-semibold underline" disabled={saving} onClick={() => setExtraAmounts(previous => {
+                  const next = { ...previous };
+                  delete next[item.stockReceiptId];
+                  return next;
+                })}>{sw ? "Ondoa mgao" : "Remove allocation"}</button>
+              </div>)}
           </details>
           <p aria-live="polite" className="mb-4 flex justify-between bg-brand-50 p-3 text-sm font-bold text-brand-900">
             <span>{sw ? "Jumla ya malipo" : "Payment total"} · {1 + extraAllocations.length} {sw ? "risiti" : "receipt(s)"}</span>

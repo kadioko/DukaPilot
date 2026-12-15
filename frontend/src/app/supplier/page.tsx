@@ -1,4 +1,6 @@
 "use client";
+
+import SupplierQuoteInbox from "./SupplierQuoteInbox";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { api, clearToken, formatTZS, getCurrentSession, invalidateCurrentSession } from "@/lib/api";
@@ -364,6 +366,8 @@ export default function SupplierPortal() {
             </button>
           ))}
         </div>
+
+        <SupplierQuoteInbox lang={lang} />
 
         {/* Orders */}
         {filtered.length === 0 ? (
