@@ -466,3 +466,53 @@ test("financial statements show period results, branch totals, discrepancies and
   await expect(page.getByText(/Choose a valid date/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Download PDF" })).toHaveCount(0);
 });
+
+test("owner imports a statement and reviews a mobile money line without posting it twice", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let imported = false;
+  let matched = false;
+  let uploads = 0;
+  const line = { id: "line", reference: "ABC-123", day: "2026-12-01", amount: 5000, description: "Deposit" };
+  const entry = { id: "entry", day: line.day, debit: "MOBILE", credit: "SALES", amount: 5000, memo: "POS receipt" };
+  await page.route("**/*api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/auth/me")) return route.fulfill({ json: { user: { id: "owner", role: "MERCHANT",
+      language: "en", name: "Owner", shop: { id: "branch", name: "Branch" } } } });
+    if (url.pathname.endsWith("/subscription/status")) return route.fulfill({ json: { status: "active", daysLeft: 30 } });
+    if (url.pathname.endsWith("/reconciliation/import")) {
+      expect(route.request().postDataJSON()).toMatchObject({ account: "MOBILE", csv: expect.stringContaining("ABC-123") });
+      uploads++;
+      imported = true;
+      return route.fulfill({ status: 201, json: { added: 1, repeated: 0 } });
+    }
+    if (url.pathname.endsWith("/reconciliation/line")) {
+      if (route.request().method() === "POST") {
+        expect(route.request().postDataJSON()).toMatchObject({ action: "MATCH", entryIds: ["entry"], confirm: true });
+        matched = true;
+        return route.fulfill({ json: { status: "MATCHED" } });
+      }
+      return route.fulfill({ json: { line: { ...line, status: matched ? "MATCHED" : "OPEN",
+        matches: matched ? [{ entry }] : [], events: [] }, suggestions: matched ? [] : [{ entries: [entry], reference: "ABC-123", exactReference: true }] } });
+    }
+    if (url.pathname.endsWith("/reconciliation")) return route.fulfill({ json: {
+      lines: imported && !matched ? [{ ...line, status: "OPEN" }] : [], states: [], bookRows: [], bookBalance: 5000,
+      unmatchedBookCount: matched ? 0 : 1, unmatchedBookNet: matched ? 0 : 5000, suspenseCount: 0, more: false, booksMore: false,
+    } });
+    return route.fulfill({ json: { items: [], unreadCount: 0 } });
+  });
+  await page.goto("/daily-close/books/reconciliation");
+  await page.getByRole("combobox", { name: "Account", exact: true }).selectOption("MOBILE");
+  await page.getByLabel("Statement file (CSV)").setInputFiles({ name: "mobile.csv", mimeType: "text/csv", buffer: Buffer.from(
+    "date,reference,amount\n2026-12-01,ABC-123,5000") });
+  await page.getByRole("button", { name: "Import statement" }).click();
+  await expect(page.getByText(/Imported 1/)).toBeVisible();
+  await page.getByLabel("Closing balance on statement (TZS)", { exact: true }).fill("5000");
+  await expect(page.getByText(/Difference before timing adjustments.*TZS 0/)).toBeVisible();
+  await page.getByRole("button", { name: "Review TZS 5,000", exact: true }).click();
+  await expect(page.getByText("ABC-123 · Exact reference")).toBeVisible();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Confirm match" }).click();
+  await expect(page.getByText(/2026-12-01.*TZS 5,000.*Matched/)).toBeVisible();
+  expect(uploads).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

@@ -43,6 +43,9 @@ async function anonymizeMerchantAccount(userId) {
     await tx.assistantAction.deleteMany({ where: { shopId: { in: shopIds } } });
     await tx.shopSupportNote.deleteMany({ where: { shopId: { in: shopIds } } });
     await tx.supplierQuoteRequest.deleteMany({ where: { shopId: { in: shopIds } } });
+    await tx.statementLine.deleteMany({ where: { shopId: { in: shopIds } } });
+    await tx.journalEntry.updateMany({ where: { shopId: { in: shopIds }, sourceType: { startsWith: "Statement " } },
+      data: { memo: "Statement adjustment", recordedBy: "Deleted owner" } });
 
     await tx.staffMember.updateMany({
       where: { shopId: { in: shopIds } },

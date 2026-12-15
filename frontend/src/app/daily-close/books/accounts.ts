@@ -2,6 +2,8 @@ export const names: Record<string, [string, string]> = {
   CASH: ["Cash", "Taslimu"], BANK: ["Bank", "Benki"], MOBILE: ["Mobile money", "Pesa za simu"],
   RECEIVABLES: ["Receivables", "Madeni ya wateja"], INVENTORY: ["Inventory", "Bidhaa"],
   EQUIPMENT: ["Equipment", "Vifaa"], PAYABLES: ["Supplier payables", "Madeni ya wasambazaji"],
+  SUSPENSE_IN: ["Unidentified receipts", "Mapato yasiyotambuliwa"],
+  SUSPENSE_OUT: ["Unidentified payments", "Malipo yasiyotambuliwa"],
   DEPOSITS: ["Customer deposits", "Malipo ya awali ya wateja"],
   LOANS: ["Loans", "Mikopo"], TAX_DUE: ["Tax payable", "Kodi inayodaiwa"], CAPITAL: ["Owner capital", "Mtaji"],
   DRAWINGS: ["Owner drawings", "Fedha alizochukua mmiliki"], RETAINED: ["Retained earnings", "Faida iliyobaki"],

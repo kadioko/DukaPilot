@@ -21,7 +21,7 @@ export default function HelpPage() {
   useEffect(() => {
     const openGuide = () => {
       const id = window.location.hash.slice(1);
-      if (!["services-guide", "accounting-guide", "purchasing-guide", "billing-review-guide"].includes(id)) return;
+      if (!["services-guide", "accounting-guide", "purchasing-guide", "billing-review-guide", "reconciliation-guide"].includes(id)) return;
       const guide = document.getElementById(id) as HTMLDetailsElement | null;
       if (guide) { guide.open = true; guide.scrollIntoView({ block: "start" }); }
     };
@@ -30,6 +30,14 @@ export default function HelpPage() {
     return () => window.removeEventListener("hashchange", openGuide);
   }, []);
   const guides = [
+    { id: "reconciliation-guide", title: sw ? "Linganisha taarifa za benki na pesa za simu" : "Reconcile bank and mobile-money statements",
+      href: "/daily-close/books/reconciliation", label: sw ? "Fungua ulinganisho" : "Open statement reconciliation",
+      answers: [
+        sw ? "Mmiliki achague tawi na akaunti, apakue kiolezo na kuingiza CSV. Tumia tarehe YYYY-MM-DD, rejea ya kipekee na kiasi hasi kwa malipo yaliyotoka." : "Owners select the branch and account, download the template, and import CSV. Use YYYY-MM-DD, a unique reference and a negative amount for money out.",
+        sw ? "Hakiki kiasi, tarehe na rejea. Thibitisha ulinganisho au acha mstari wazi kwa uchunguzi." : "Check amount, date and reference before confirming a suggested match. Leave uncertain lines open while investigating.",
+        sw ? "Ikiwa muamala halisi haupo kwenye leja, weka kwenye akaunti ya muda kwa sababu na tarehe iliyo wazi. Ukiutambua, hamisha kwenye akaunti sahihi." : "If a genuine movement is missing from the books, post to suspense with evidence and an open posting date. Clear it to a final account when identified.",
+        sw ? "Tumia taarifa moja iliyounganishwa kwa kila akaunti ya tawi. Ulinganisho ni kwa TZS na unahitaji ukaguzi wa mmiliki." : "Use one consolidated statement per branch ledger account. Review timing differences and compare the closing balance before closing the books."
+      ] },
     { id: "accounting-guide", title: sw ? "Vitabu vya hesabu na taarifa za fedha" : "Accounting books and financial statements", href: "/daily-close/books",
       label: sw ? "Fungua vitabu" : "Open accounting books",
       answers: [

@@ -81,6 +81,8 @@ export default function BooksPage() {
   }
 
   const options = books?.accounts.map(a => <option key={a.code} value={a.code}>{name(a.code)}</option>);
+  const manualOptions = books?.accounts.filter(a => !a.code.startsWith("SUSPENSE_"))
+    .map(a => <option key={a.code} value={a.code}>{name(a.code)}</option>);
   return <AppShell><main className="mx-auto max-w-4xl space-y-4 pb-24 text-sm text-gray-900">
     <Link href="/daily-close" className="font-semibold text-brand-800">← {sw ? "Funga siku" : "Daily Close"}</Link>
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -90,6 +92,9 @@ export default function BooksPage() {
     <Link href="/daily-close/books/statements" className="block rounded-xl bg-brand-800 p-4 text-white hover:bg-brand-900">
       <span className="flex justify-between gap-3 text-base font-bold">{sw ? "Taarifa za fedha" : "Financial statements"}<span aria-hidden>→</span></span>
       <span className="mt-1 block text-sm">{sw ? "Faida na hasara, mtiririko wa fedha, umri wa madeni na ripoti za matawi" : "Profit and loss, cash flow, aging and branch totals"}</span>
+    </Link>
+    <Link href="/daily-close/books/reconciliation" className="block rounded-xl border border-brand-200 bg-brand-50 p-4 font-semibold text-brand-900">
+      {sw ? "Linganisha taarifa za benki na pesa za simu" : "Reconcile bank and mobile-money statements"} →
     </Link>
     {books && (books.automaticBooksFrom
       ? <section className="space-y-1 rounded-xl bg-green-50 p-3 text-green-950">
@@ -125,8 +130,8 @@ export default function BooksPage() {
       {!closed && <details className={panel}>
         <summary className="cursor-pointer font-semibold text-brand-800">{sw ? "Ongeza rekodi" : "New journal entry"}</summary>
         <form onSubmit={event => { event.preventDefault(); void submit("post"); }} className="mt-3 grid gap-3 sm:grid-cols-2">
-          <label>{sw ? "Debiti" : "Debit account"}<select className={input} value={debit} required onChange={e => setDebit(e.target.value)}><option value="">—</option>{options}</select></label>
-          <label>{sw ? "Krediti" : "Credit account"}<select className={input} value={credit} required onChange={e => setCredit(e.target.value)}><option value="">—</option>{options}</select></label>
+          <label>{sw ? "Debiti" : "Debit account"}<select className={input} value={debit} required onChange={e => setDebit(e.target.value)}><option value="">—</option>{manualOptions}</select></label>
+          <label>{sw ? "Krediti" : "Credit account"}<select className={input} value={credit} required onChange={e => setCredit(e.target.value)}><option value="">—</option>{manualOptions}</select></label>
           <label>{sw ? "Kiasi" : "Amount"} (TZS)<CurrencyInput className={input} value={amount} onChange={setAmount} required /></label>
           <label>{sw ? "Maelezo" : "Memo"}<input className={input} required maxLength={300} value={memo} onChange={e => setMemo(e.target.value)} /></label>
           <button className={action} disabled={busy || !debit || !credit || debit === credit || !memo.trim() || !(Number(amount) > 0 && Number(amount) <= 2147483647)}>{sw ? "Hifadhi" : "Post entry"} · {day}</button>
@@ -150,7 +155,9 @@ export default function BooksPage() {
         {books.entries.map(row => <article key={row.id} className="mt-3 space-y-1 break-words border-t pt-3">
           <p>{row.day.slice(0, 10)} · <strong>{formatTZS(row.amount)}</strong> · {row.memo}</p>
           <p>{sw ? "Debiti" : "Debit"} {name(row.debit)} · {sw ? "Krediti" : "Credit"} {name(row.credit)}</p>
-          {row.sourceType === "Opening" ? <p className="text-xs text-gray-600">{sw ? "Rekebisha salio kwa rekodi mpya ya mkono." : "Use a manual adjustment to correct opening balances."}</p> : row.sourceType ? <p className="break-all text-xs text-gray-600">
+          {row.sourceType === "Opening" ? <p className="text-xs text-gray-600">{sw ? "Rekebisha salio kwa rekodi mpya ya mkono." : "Use a manual adjustment to correct opening balances."}</p> : row.sourceType?.startsWith("Statement ") ? <Link className="text-xs font-semibold text-brand-800 underline" href="/daily-close/books/reconciliation">
+            {sw ? "Kagua ulinganisho wa taarifa" : "Open statement reconciliation"}
+          </Link> : row.sourceType ? <p className="break-all text-xs text-gray-600">
             {sw ? "Rekebisha kwenye muamala asili" : "Correct at the original transaction"} · {row.sourceId}
           </p> : row.reversalOfId ? <p>{sw ? "Imetengua" : "Reversal of"} #{row.reversalOfId.slice(-6)}</p>
             : row.reversal ? <p>{sw ? "Imetenguliwa" : "Reversed"} · {row.reversal.day.slice(0, 10)}</p>
