@@ -266,6 +266,8 @@ model Shop {
   saleReturnReversals            SaleReturnReversal[]
   orders                         Order[]
   requirePurchaseApproval        Boolean                        @default(false)
+  staffPurchaseLimit             Int?
+  requireOrderForStaffReceiving  Boolean                        @default(false)
   purchaseRequests               PurchaseRequest[]
   collectionReviews              CollectionReview[]
   journalEntries                 JournalEntry[]

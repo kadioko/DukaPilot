@@ -44,10 +44,18 @@ Orders, receiving, and supplier balances require the active shop/branch, an acti
 - Returns and credit notes are tied to a receipt line. A return cannot exceed received units net of prior returns, and stock must still be available to return.
 - Supplier refund settlement can only use an existing negative credit balance on the selected receipt. It cannot exceed that credit; any remaining credit stays available until refunded or applied by the supplier outside DukaPilot.
 - DukaPilot records the merchant's supplier-return and refund events and provides a status/evidence timeline; it does not arrange collection/delivery of returned goods, independently verify that the supplier received them, initiate a transfer, or confirm an external refund. Keep supplier confirmation and transfer evidence with the business records. Do not record a refund until funds have actually arrived.
-- This is an auditable supplier subledger, not a general journal, tax system, balance sheet, or complete accounting suite. Purchase Analytics remains the source for received inventory purchases; never add the same receipt to Expenses.
+- Supplier Balances tracks receipt-level payments, credits and refunds. Accounting books posts supported supplier activity after branch activation. Use Purchase Analytics for received inventory and record operating expenses separately to avoid duplicate costs.
 - Suppliers with order, receipt, payment, or credit history cannot be deleted, so linked source records remain usable for audit and reconciliation.
 - Invoice references are scoped to the active branch and supplier; they are case-insensitive exact matches. Receiving records only delivered quantities and automatically advances the linked order to **Partially received** or **Delivered**. The manual tracking controls cannot mark stock received or move a status backwards.
 
 ## Verification
 
 Run `npm run test:supplier-payables` and `npm run test:stock-receipt` in `backend` for focused checks. Run `npm run test:postgres-integrity` against an explicitly local test database to exercise actual partial receipts, payment corrections, return status history, concurrency, stock movements, retries, and branch isolation. Apply pending migrations in order, including `20261016001000_supplier_payables`, `20261016002000_stock_receipt_payment_corrections`, `20261016003000_order_invoice_reference`, `20261016004000_supplier_refund_settlements`, and `20261016005000_supplier_return_handoff_tracking`, before deploying the corresponding UI/backend.
+
+## Quote expiry and branch approval limits
+
+Open **Supplier orders → Request and compare quotes** after adding items and quantities. Select a supplier to open a WhatsApp enquiry, or use **Copy request**. The merchant sends the enquiry and enters the supplier's quote, including unit price, delivery and any valid-through date. The selected quote is checked through the end of that date in Tanzania. If it expires before approval, obtain a fresh quote and submit a new request.
+
+Under **Purchase requests**, the branch owner can require approval for every staff order or set a goods-value limit. A staff member can still explicitly request approval. Delivery costs are shown in the comparison and recorded on receiving. The limit applies to goods value. A separate option requires staff to match a supplier order when receiving. Owners can record standalone purchases. Settings apply to the selected branch and default to direct ordering and receiving.
+
+See [Purchasing help](https://www.dukapilot.com/help#purchasing-guide), [Staff Access Guide](./STAFF_ACCESS_GUIDE.md) and [Owner Reports Guide](./OWNER_REPORTS_GUIDE.md).

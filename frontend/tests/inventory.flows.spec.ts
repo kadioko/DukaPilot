@@ -830,7 +830,7 @@ test("inventory makes unavailable summary counts explicit and allows recovery", 
 
 test("compare supplier quotes before placing an order and invalidate changed quantities", async ({ page }) => {
   const posted: unknown[] = [];
-  const suppliers = [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }];
+  const suppliers = [{ id: "a", name: "Alpha", phone: "0712345678" }, { id: "b", name: "Beta" }];
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/*api/**", async route => {
     const url = new URL(route.request().url());
@@ -865,6 +865,10 @@ test("compare supplier quotes before placing an order and invalidate changed qua
     await page.getByLabel("Delivery (TZS)").fill(delivery);
   };
   await bid("a", "2000", "0");
+  await expect(page.getByRole("link", { name: "Open quote request in WhatsApp" })).toHaveAttribute("href", /^https:\/\/wa\.me\/255712345678\?text=/);
+  await page.getByLabel("Valid through (optional)").fill("2025-01-01");
+  await expect(page.getByRole("button", { name: "Use quote from Alpha" })).toBeDisabled();
+  await page.getByLabel("Valid through (optional)").fill("");
   await page.getByRole("button", { name: "Use quote from Alpha" }).click();
   await page.getByLabel("Rice quantity").fill("2");
   await expect(page.getByRole("button", { name: "Place Order" })).toBeDisabled();

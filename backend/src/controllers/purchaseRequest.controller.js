@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 const db = require("../lib/prisma");
 const { getShopIdForUser } = require("../lib/shopAccess");
 const { supplierVisibilityWhere } = require("../lib/supplierAccess");
-const { prepareOrder } = require("./order.controller");
+const { prepareOrder, quoteExpiry, requireValidQuote } = require("./order.controller");
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 function reject(message, status = 400) { throw Object.assign(new Error(message), { status }); }
@@ -14,10 +14,24 @@ const fields = {
 const policy = wrap(async (req, res) => {
   if (req.user.staffId) reject("Only the owner can change purchase approval.", 403);
   const shopId = await getShopIdForUser(req.user);
-  if (typeof req.body.enabled !== "boolean") reject("Choose whether to require approval.");
-  const shop = await db.shop.update({
-    where: { id: shopId }, data: { requirePurchaseApproval: req.body.enabled }, select: { requirePurchaseApproval: true },
-  });
+  const { enabled, staffPurchaseLimit, requireOrderForStaffReceiving } = req.body;
+  const data = {};
+  if (enabled !== undefined) {
+    if (typeof enabled !== "boolean") reject("Choose whether to require approval.");
+    data.requirePurchaseApproval = enabled;
+  }
+  if (staffPurchaseLimit !== undefined) {
+    if (staffPurchaseLimit !== null && (!Number.isInteger(staffPurchaseLimit) || staffPurchaseLimit < 1 || staffPurchaseLimit > 2147483647))
+      reject("Use a positive whole TZS limit or leave it blank.");
+    data.staffPurchaseLimit = staffPurchaseLimit;
+  }
+  if (requireOrderForStaffReceiving !== undefined) {
+    if (typeof requireOrderForStaffReceiving !== "boolean") reject("Choose whether staff need an order to receive stock.");
+    data.requireOrderForStaffReceiving = requireOrderForStaffReceiving;
+  }
+  if (!Object.keys(data).length) reject("Choose a purchasing setting to update.");
+  const shop = await db.shop.update({ where: { id: shopId }, data,
+    select: { requirePurchaseApproval: true, staffPurchaseLimit: true, requireOrderForStaffReceiving: true } });
   req.audit = { action: "purchases.policy", resourceType: "shop", resourceId: shopId, metadata: shop };
   res.json(shop);
 });
@@ -46,7 +60,7 @@ async function validateOffers(tx, shopId, prepared, offers = []) {
     where: { ...supplierVisibilityWhere(shopId), id: { in: ids } }, select: { id: true, name: true },
   });
   if (suppliers.length !== ids.length) reject("Supplier unavailable.", 404);
-  return offers.map(({ supplierId, prices, delivery }) => {
+  return offers.map(({ supplierId, prices, delivery, expiresOn }) => {
     if (!Number.isSafeInteger(delivery) || delivery < 0) reject("Invalid delivery amount.");
     let total = delivery;
     const unitPrices = prepared.lines.map(item => {
@@ -57,7 +71,8 @@ async function validateOffers(tx, shopId, prepared, offers = []) {
       return price;
     });
     if (total > 2147483647) reject("Quote total exceeds the supported range.");
-    return { supplierId, name: suppliers.find(s => s.id === supplierId).name, unitPrices, delivery, total };
+    const expiry = quoteExpiry(expiresOn);
+    return { supplierId, name: suppliers.find(s => s.id === supplierId).name, unitPrices, delivery, total, ...(expiry ? { expiresOn: expiry } : {}) };
   });
 }
 
@@ -79,6 +94,7 @@ const submit = wrap(async (req, res) => {
     if (!staff) reject("Staff access expired.", 403);
     const prepared = await prepareOrder({ id: shopId }, req.body, tx);
     const quotes = await validateOffers(tx, shopId, prepared, offers);
+    requireValidQuote(quotes.find(quote => quote.supplierId === supplierId)?.expiresOn);
     const { orderItemsData, ...snapshot } = prepared;
     return tx.purchaseRequest.create({ data: {
       shopId, requestKey, fingerprint, submittedBy: staffId, staffName: staff.name, snapshot: { ...snapshot, quotes },
@@ -108,6 +124,7 @@ const decide = wrap(async (req, res) => {
     let orderId = null;
     if (status === "APPROVED") {
       const snapshot = current.snapshot;
+      requireValidQuote(snapshot.quotes?.find(quote => quote.supplierId === snapshot.supplierId)?.expiresOn);
       const prepared = await prepareOrder({ id: shopId }, { ...snapshot, items: snapshot.lines }, tx);
       if (prepared.lines.some((line, i) => line.unit !== snapshot.lines[i].unit || line.name !== snapshot.lines[i].name)
           || prepared.supplierName !== snapshot.supplierName || prepared.totalAmount !== snapshot.totalAmount) {

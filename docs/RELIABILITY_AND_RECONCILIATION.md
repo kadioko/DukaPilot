@@ -74,8 +74,14 @@ Open Daily Close → Accounting books → Financial statements. The period defau
 - Customer and supplier aging always uses current balances and days past the due date. Undated balances and supplier credits are separate. When the selected period ends today, compare today's balances with the journal. Investigate differences before locking the period.
 - Eligible owners can combine the main shop and active branches. These totals include transactions between branches. Check each branch's activation date, especially when only some branches have enabled automatic posting.
 
+## Procurement controls
+
+The branch owner opens Supplier orders → Purchase requests. The owner can require approval for all staff orders, set a limit per order based on goods value, and require staff to match an order when receiving stock. These settings apply to the selected branch and start off. Test orders below, at and above the limit and verify that a staff member cannot change branch policies or approve a request. Verify that retrying a successful receipt still returns the original receipt.
+
+The request can be opened in WhatsApp with the selected supplier or copied. The buyer sends it. Store optional valid-through dates when entering quotes and verify that a selected expired quote is blocked at submission and approval. The expiry date is inclusive in Tanzania.
+
 ## Next milestones
 
-1. Add quote expiry, independent supplier responses and a policy for approval of standalone stock purchases.
+1. Add supplier-submitted quotes with a tracked enquiry link, supplier performance and payment allocation across receipt pages.
 2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Extend discrepancy checks to physical stock, bank statements and mobile money.
 3. Extend payment allocation across receipt pages. Validate production backup recovery and alert delivery separately from synthetic CI checks.

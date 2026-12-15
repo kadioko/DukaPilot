@@ -83,7 +83,10 @@ export default function BooksPage() {
   const options = books?.accounts.map(a => <option key={a.code} value={a.code}>{name(a.code)}</option>);
   return <AppShell><main className="mx-auto max-w-4xl space-y-4 pb-24 text-sm text-gray-900">
     <Link href="/daily-close" className="font-semibold text-brand-800">← {sw ? "Funga siku" : "Daily Close"}</Link>
-    <h1 className="text-2xl font-bold">{sw ? "Vitabu vya hesabu" : "Accounting books"}</h1>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h1 className="text-2xl font-bold">{sw ? "Vitabu vya hesabu" : "Accounting books"}</h1>
+      <Link href="/help#accounting-guide" className="font-semibold text-brand-800 underline">{sw ? "Msaada wa hesabu" : "Accounting help"}</Link>
+    </div>
     <Link href="/daily-close/books/statements" className="block rounded-xl bg-brand-800 p-4 text-white hover:bg-brand-900">
       <span className="flex justify-between gap-3 text-base font-bold">{sw ? "Taarifa za fedha" : "Financial statements"}<span aria-hidden>→</span></span>
       <span className="mt-1 block text-sm">{sw ? "Faida na hasara, mtiririko wa fedha, umri wa madeni na ripoti za matawi" : "Profit and loss, cash flow, aging and branch totals"}</span>
