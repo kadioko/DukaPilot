@@ -24,7 +24,7 @@
   "dependencies": {
     "@sentry/nextjs": "11.27.0",
     "@tailwindcss/postcss": "^4.3.3",
-    "@types/jsbarcode": "^3.11.4",
+    "@types/jsbarcode": "^3.12.3",
     "@zxing/browser": "^0.2.1",
     "clsx": "^2.1.0",
     "framer-motion": "^12.43.0",
