@@ -270,6 +270,7 @@ model Shop {
   collectionReviews              CollectionReview[]
   journalEntries                 JournalEntry[]
   journalClosedThrough           DateTime?                       @db.Date
+  automaticBooksFrom             DateTime?
   customerOrders                 CustomerOrder[]
   debts                          Debt[]
   expenses                       Expense[]
@@ -1358,6 +1359,7 @@ model Debt {
 }
 
 model DebtPayment {
+  isDepositTransfer Boolean @default(false)
   id            String        @id @default(cuid())
   debtId        String
   debt          Debt          @relation(fields: [debtId], references: [id], onDelete: Cascade)
@@ -1597,6 +1599,8 @@ model SaleReturnItemReversal {
 
 // A single amount with two distinct accounts makes each journal pair balance by construction.
 model JournalEntry {
+  sourceType    String?
+  sourceId      String?
   id            String        @id @default(cuid())
   shopId        String
   shop          Shop          @relation(fields: [shopId], references: [id], onDelete: Cascade)
@@ -1614,6 +1618,7 @@ model JournalEntry {
 
   @@unique([shopId, requestKey])
   @@index([shopId, day, createdAt])
+  @@index([shopId, sourceType, sourceId])
   @@map("journal_entries")
 }
 

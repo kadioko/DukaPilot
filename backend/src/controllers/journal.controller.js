@@ -3,13 +3,15 @@ const { getShopIdForUser } = require("../lib/shopAccess");
 const { tanzaniaDateKey } = require("../lib/businessTime");
 const { dayRange } = require("../services/dailyCollections.service");
 
+const statements = require("../services/journalStatements.service");
+
 const chart = {
   CASH: "ASSET", BANK: "ASSET", MOBILE: "ASSET", RECEIVABLES: "ASSET", INVENTORY: "ASSET", EQUIPMENT: "ASSET",
-  PAYABLES: "LIABILITY", LOANS: "LIABILITY", TAX_DUE: "LIABILITY",
+  DEPOSITS: "LIABILITY", PAYABLES: "LIABILITY", LOANS: "LIABILITY", TAX_DUE: "LIABILITY",
   CAPITAL: "EQUITY", DRAWINGS: "EQUITY", RETAINED: "EQUITY",
   SALES: "INCOME", OTHER_INCOME: "INCOME", COST_OF_SALES: "EXPENSE", EXPENSES: "EXPENSE",
 };
-const fields = { id: true, day: true, debit: true, credit: true, amount: true, memo: true, reversalOfId: true };
+const fields = { id: true, day: true, debit: true, credit: true, amount: true, memo: true, sourceType: true, sourceId: true, reversalOfId: true };
 function fail(message, status = 400) { throw Object.assign(new Error(message), { status }); }
 function owner(fn) {
   return (req, res, next) => {
@@ -31,9 +33,9 @@ function balances(debits, credits) {
     return { code, type, debit, credit, debitBalance: Math.max(net, 0), creditBalance: Math.max(-net, 0) };
   });
   const sum = type => accounts.filter(row => row.type === type).reduce((n, row) => n + row.debit - row.credit, 0);
-  const profit = -sum("INCOME") - sum("EXPENSE");
+  const profit = -(sum("INCOME") + sum("EXPENSE")) || 0;
   const assets = sum("ASSET");
-  const liabilities = -sum("LIABILITY");
+  const liabilities = -sum("LIABILITY") || 0;
   const equity = -sum("EQUITY") + profit;
   const debitTotal = accounts.reduce((n, row) => n + row.debitBalance, 0);
   const creditTotal = accounts.reduce((n, row) => n + row.creditBalance, 0);
@@ -50,7 +52,7 @@ const report = owner(async (req, res) => {
   const page = Math.max(1, Math.min(100000, parseInt(req.query.page, 10) || 1));
   const where = { shopId, day: { lte: businessDate(day) } };
   const [shop, debits, credits, entries] = await prisma.$transaction([
-    prisma.shop.findUniqueOrThrow({ where: { id: shopId }, select: { journalClosedThrough: true } }),
+    prisma.shop.findUniqueOrThrow({ where: { id: shopId }, select: { journalClosedThrough: true, automaticBooksFrom: true } }),
     prisma.journalEntry.groupBy({ by: ["debit"], where, _sum: { amount: true } }),
     prisma.journalEntry.groupBy({ by: ["credit"], where, _sum: { amount: true } }),
     prisma.journalEntry.findMany({
@@ -60,12 +62,12 @@ const report = owner(async (req, res) => {
     }),
   ], { isolationLevel: "RepeatableRead" });
   res.set("Cache-Control", "private, no-store");
-  res.json({ ...balances(debits, credits), day, closedThrough: shop.journalClosedThrough, entries: entries.slice(0, 25), more: entries.length > 25 });
+  res.json({ ...balances(debits, credits), shopId, day, automaticBooksFrom: shop.automaticBooksFrom, closedThrough: shop.journalClosedThrough, entries: entries.slice(0, 25), more: entries.length > 25 });
 });
 
 async function lockedShop(tx, shopId) {
   await tx.$queryRaw`SELECT id FROM shops WHERE id = ${shopId} FOR UPDATE`;
-  return tx.shop.findUniqueOrThrow({ where: { id: shopId }, select: { journalClosedThrough: true } });
+  return tx.shop.findUniqueOrThrow({ where: { id: shopId }, select: { journalClosedThrough: true, automaticBooksFrom: true } });
 }
 
 const post = owner(async (req, res) => {
@@ -84,6 +86,7 @@ const post = owner(async (req, res) => {
       if (typeof reversalOfId !== "string" || !reversalOfId) fail("Choose a valid entry.");
       original = await tx.journalEntry.findFirst({ where: { id: reversalOfId, shopId }, include: { reversal: true } });
       if (!original) fail("Entry not found.", 404);
+      if (original.sourceType) fail("Correct automatic entries at the original transaction.", 409);
       if (original.reversalOfId || day < original.day) fail("Invalid reversal date or entry.");
       debit = original.credit;
       credit = original.debit;
@@ -121,4 +124,39 @@ const close = owner(async (req, res) => {
   res.json({ closedThrough: through });
 });
 
-module.exports = { report, post, close };
+const opening = owner(async (req, res) => {
+  const shopId = await getShopIdForUser(req.user);
+  const result = await prisma.$transaction(tx => statements.preview(tx, shopId), { isolationLevel: "RepeatableRead" });
+  res.set("Cache-Control", "private, no-store");
+  res.json(result);
+});
+
+const financials = owner(async (req, res) => {
+  const shopId = await getShopIdForUser(req.user);
+  const from = businessDate(req.query.from);
+  const through = businessDate(req.query.through);
+  if (from > through) fail("Start date must be on or before the end date.");
+  if (!["branch", "all"].includes(req.query.scope || "branch")) fail("Invalid reporting scope.");
+  const result = await prisma.$transaction(
+    tx => statements.statements(tx, shopId, from, through, req.query.scope === "all", balances),
+    { isolationLevel: "RepeatableRead", timeout: 15000 });
+  res.set("Cache-Control", "private, no-store");
+  res.json(result);
+});
+
+const enable = owner(async (req, res) => {
+  const shopId = await getShopIdForUser(req.user);
+  if (req.body.confirm !== true || req.body.shopId !== shopId) fail("Confirm opening balances for this branch.");
+  const result = await prisma.$transaction(async tx => {
+    const shop = await lockedShop(tx, shopId);
+    if (shop.automaticBooksFrom) return { automaticBooksFrom: shop.automaticBooksFrom };
+    const count = await statements.saveOpening(tx, req, shopId);
+    const [updated] = await tx.$queryRaw`UPDATE shops SET "automaticBooksFrom" = clock_timestamp() AT TIME ZONE 'UTC'
+      WHERE id = ${shopId} RETURNING "automaticBooksFrom"`;
+    return { automaticBooksFrom: updated.automaticBooksFrom, count };
+  }, { timeout: 15000 });
+  req.audit = { action: "journal.enable", resourceType: "shop", resourceId: shopId, metadata: { openingEntries: result.count } };
+  res.json({ automaticBooksFrom: result.automaticBooksFrom });
+});
+
+module.exports = { report, post, close, enable, opening, financials };

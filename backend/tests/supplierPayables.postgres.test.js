@@ -67,7 +67,7 @@ function receiveRequest(orderId, productId, quantity) {
 test("supplier purchasing keeps partial stock receipts, payments, returns, retries, and branch scope consistent", async (t) => {
   const suffix = crypto.randomUUID();
   const user = await prisma.user.create({ data: { phone: `payable-${suffix}`, pin: "test-only", name: "Synthetic payable owner" } });
-  const root = await prisma.shop.create({ data: { userId: user.id, name: "Payable test shop", location: "Test", referralCode: `payable-${suffix}` } });
+  const root = await prisma.shop.create({ data: { userId: user.id, name: "Payable test shop", automaticBooksFrom: new Date(), location: "Test", referralCode: `payable-${suffix}` } });
   const branch = await prisma.shop.create({ data: { parentShopId: root.id, name: "Payable test branch", location: "Test", referralCode: `payable-branch-${suffix}` } });
   const supplier = await prisma.supplier.create({ data: { name: "Synthetic supplier", phone: `supplier-${suffix}`, createdByShopId: root.id } });
   const product = await prisma.product.create({ data: { shopId: root.id, name: "Synthetic stock", buyingPrice: 1000, sellingPrice: 1500, currentStock: 0 } });
@@ -223,6 +223,11 @@ test("supplier purchasing keeps partial stock receipts, payments, returns, retri
   const supplierRefundRetry = await invoke(supplierPayableController.recordRefund, supplierRefundRequest);
   assert.equal(supplierRefundRetry.statusCode, 200);
   assert.equal(supplierRefundRetry.payload.reused, true);
+  const refundEntries = await prisma.journalEntry.findMany({
+    where: { shopId: root.id, sourceId: supplierRefund.payload.payment.id },
+    select: { debit: true, credit: true, amount: true },
+  });
+  assert.deepEqual(refundEntries, [{ debit: "MOBILE", credit: "PAYABLES", amount: 300 }]);
 
   const canonicalBalances = await invoke(supplierPayableController.list, { user: { userId: user.id }, query: {} });
   const assistantBalances = await supplierBalances(root.id, supplier.id);

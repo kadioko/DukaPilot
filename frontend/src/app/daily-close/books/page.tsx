@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { accountName } from "./accounts";
+import OpeningWizard from "./OpeningWizard";
 import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/layout/AppShell";
 import { CurrencyInput } from "@/components/ui/CurrencyInput";
@@ -9,19 +11,9 @@ import { useLang } from "@/lib/i18n";
 
 type Account = { code: string; type: string; debitBalance: number; creditBalance: number };
 type Entry = { id: string; day: string; debit: string; credit: string; memo: string; amount: number;
-  reversalOfId?: string; reversal?: { day: string } };
-type Books = { accounts: Account[]; entries: Entry[]; assets: number; liabilities: number; equity: number;
+  sourceType?: string; sourceId?: string; reversalOfId?: string; reversal?: { day: string } };
+type Books = { shopId: string; automaticBooksFrom?: string; accounts: Account[]; entries: Entry[]; assets: number; liabilities: number; equity: number;
   profit: number; debitTotal: number; creditTotal: number; more: boolean; closedThrough?: string };
-const names: Record<string, [string, string]> = {
-  CASH: ["Cash", "Taslimu"], BANK: ["Bank", "Benki"], MOBILE: ["Mobile money", "Pesa za simu"],
-  RECEIVABLES: ["Receivables", "Madeni ya wateja"], INVENTORY: ["Inventory", "Bidhaa"],
-  EQUIPMENT: ["Equipment", "Vifaa"], PAYABLES: ["Supplier payables", "Madeni ya wasambazaji"],
-  LOANS: ["Loans", "Mikopo"], TAX_DUE: ["Tax payable", "Kodi inayodaiwa"], CAPITAL: ["Owner capital", "Mtaji"],
-  DRAWINGS: ["Owner drawings", "Fedha alizochukua mmiliki"], RETAINED: ["Retained earnings", "Faida iliyobaki"],
-  SALES: ["Sales", "Mauzo"], OTHER_INCOME: ["Other income", "Mapato mengine"],
-  COST_OF_SALES: ["Cost of sales", "Gharama za mauzo"], EXPENSES: ["Expenses", "Matumizi"],
-  ASSET: ["Assets", "Mali"], LIABILITY: ["Liabilities", "Madeni"], EQUITY: ["Equity", "Mtaji halisi"],
-};
 const input = "mt-1 block w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-base";
 const panel = "rounded-xl border border-gray-200 bg-white p-4";
 const action = "rounded-lg bg-brand-700 px-4 py-2 font-semibold text-white disabled:opacity-50";
@@ -30,7 +22,7 @@ const money = (n: number) => n ? formatTZS(n) : "—";
 export default function BooksPage() {
   const lang = useLang();
   const sw = lang === "sw";
-  const name = (code: string) => names[code]?.[sw ? 1 : 0] || code;
+  const name = (code: string) => accountName(code, sw);
   const today = new Date(Date.now() + 10800000).toISOString().slice(0, 10);
   const [day, setDay] = useState(today);
   const [account, setAccount] = useState("");
@@ -92,9 +84,18 @@ export default function BooksPage() {
   return <AppShell><main className="mx-auto max-w-4xl space-y-4 pb-24 text-sm text-gray-900">
     <Link href="/daily-close" className="font-semibold text-brand-800">← {sw ? "Funga siku" : "Daily Close"}</Link>
     <h1 className="text-2xl font-bold">{sw ? "Vitabu vya hesabu" : "Accounting books"}</h1>
-    <p className="rounded-xl bg-amber-50 p-3 text-amber-950">{sw
-      ? "Hapa kuna rekodi ulizoingiza mwenyewe kwa tawi hili tu. Mauzo, salio la awali na miamala ya pochi haviingii moja kwa moja."
-      : "These reports include only manual entries for this branch. Opening balances, POS sales and wallet activity are not imported."}</p>
+    <Link href="/daily-close/books/statements" className="block rounded-xl bg-brand-800 p-4 text-white hover:bg-brand-900">
+      <span className="flex justify-between gap-3 text-base font-bold">{sw ? "Taarifa za fedha" : "Financial statements"}<span aria-hidden>→</span></span>
+      <span className="mt-1 block text-sm">{sw ? "Faida na hasara, mtiririko wa fedha, umri wa madeni na ripoti za matawi" : "Profit and loss, cash flow, aging and branch totals"}</span>
+    </Link>
+    {books && (books.automaticBooksFrom
+      ? <section className="space-y-1 rounded-xl bg-green-50 p-3 text-green-950">
+          <h2 className="font-bold">{sw ? "Uandikaji wa moja kwa moja tangu " : "Automatic posting since "}
+            {new Date(books.automaticBooksFrom).toLocaleString(sw ? "sw-TZ" : "en-GB", { timeZone: "Africa/Dar_es_Salaam" })} EAT</h2>
+          <p>{sw ? "Usiandike tena mauzo, manunuzi ya stoo, matumizi au malipo ya madeni yaliyorekodiwa." :
+            "New sales, stock receipts, expenses and debt payments post here automatically. Avoid entering them twice."}</p>
+        </section>
+      : <OpeningWizard lang={lang} shopId={books.shopId} onSaved={() => { setPage(1); setDay(today); setRefresh(n => n + 1); }} />)}
     <div className="flex flex-wrap items-end gap-3">
       <label>{sw ? "Tarehe ya taarifa na rekodi" : "Report and posting date"}
         <input type="date" className={input} value={day} max={today} disabled={busy}
@@ -146,7 +147,9 @@ export default function BooksPage() {
         {books.entries.map(row => <article key={row.id} className="mt-3 space-y-1 break-words border-t pt-3">
           <p>{row.day.slice(0, 10)} · <strong>{formatTZS(row.amount)}</strong> · {row.memo}</p>
           <p>{sw ? "Debiti" : "Debit"} {name(row.debit)} · {sw ? "Krediti" : "Credit"} {name(row.credit)}</p>
-          {row.reversalOfId ? <p>{sw ? "Imetengua" : "Reversal of"} #{row.reversalOfId.slice(-6)}</p>
+          {row.sourceType === "Opening" ? <p className="text-xs text-gray-600">{sw ? "Rekebisha salio kwa rekodi mpya ya mkono." : "Use a manual adjustment to correct opening balances."}</p> : row.sourceType ? <p className="break-all text-xs text-gray-600">
+            {sw ? "Rekebisha kwenye muamala asili" : "Correct at the original transaction"} · {row.sourceId}
+          </p> : row.reversalOfId ? <p>{sw ? "Imetengua" : "Reversal of"} #{row.reversalOfId.slice(-6)}</p>
             : row.reversal ? <p>{sw ? "Imetenguliwa" : "Reversed"} · {row.reversal.day.slice(0, 10)}</p>
             : !closed && <button className="font-semibold text-brand-800 underline" disabled={busy} onClick={() => void submit("reverse", row)}>
               {sw ? "Tengua" : "Reverse on"} {day}</button>}
