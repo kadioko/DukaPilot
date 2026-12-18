@@ -11,7 +11,7 @@
 ## Staging and release
 
 - Use Node 24 and the committed lockfiles. Run `npm ci` separately in backend, frontend and .railway. Validate the Prisma schema and run `npm test` in backend. Build the frontend with the intended public flags and run `npm run test:mocked:prod`.
-- Use a disposable local PostgreSQL 17 database named `dukapilot_test` for `npm run db:deploy` and `npm run test:postgres-integrity`. Point both database URLs at the same disposable instance. The CI restore step dumps this test service into a second database and compares migration, shop, sweep and transaction counts. A real backup recovery exercise still needs a private isolated environment.
+- Use a disposable local PostgreSQL 17 database named `dukapilot_test` for `npm run db:deploy` and `npm run test:postgres-integrity`. Point both database URLs at the same disposable instance. The CI restore step dumps this test service into a second database and compares migration, shop, sweep and transaction counts. Use the local isolation script for a production archive recovery drill. See [Operations runbook](./PRO_OPERATIONS_RUNBOOK.md).
 - Rehearse the deployment in staging. Migration `20261214000100_payment_sweeps` adds check history. Migration `20261214000200_supplier_invoice_due_date` adds an optional date. Existing receipts keep a blank due date. Migration `20261214000300_branch_controls` adds opt-in order approval, request history and collection comparisons. Migration `20261214000400_manual_journal` adds branch journals and closing dates. Deploy the backend before the frontend. Verify startup logs, health, staff permissions, the admin wallet and the ability to read older receipts.
 - [Railway cutover](../.railway/README.md) is a separate configuration change. Keep startup migrations on the API service. Review the effective build settings, restart policy, deployment checks and legacy configuration before cutover.
 - Roll back by stopping the worker, then restoring the previous application images as needed. Leave the additive migrations in place. Older code may lack the payment safeguards, so suspend automated retries and keep payments restricted during rollback.
@@ -90,8 +90,14 @@ Post to suspense only when a real movement is missing from the ledger. Unidentif
 
 Owners can reconcile their selected branch. Validate signed-out access, staff access, cross-branch requests, retry behavior, previously matched entries, and period locks before a rollout. The import handles normalized CSV. Direct bank and provider feeds, separate subaccounts and batch settlement matching remain future enhancements.
 
+## Phase closeout
+
+- Production archive recovery passed in an isolated PostgreSQL container. A matching manifest and the restored schema, core tables and accounting triggers were verified.
+- The synthetic merchant pilot verified opening balances, a bank sale and a mobile-money sale, statement matching, suspense clearing, financial statements and a locked period.
+- A bounded production read check and a larger local synthetic read drill passed. The backend Sentry alert drill reached the configured email inbox.
+
 ## Next milestones
 
 1. Verify supplier portal quote requests with participating buyers and suppliers.
-2. Pilot automatic posting with verified branch balances. Compare the journal with Daily Close and stock, supplier and customer records before broader rollout. Pilot bank and mobile-money reconciliation on real merchant statements and extend discrepancy checks to physical stock.
-3. Validate production backup recovery, alert delivery and load separately from synthetic CI checks.
+2. Onboard the first consenting merchant after their owner verifies balances. Run their first statement reconciliation and extend discrepancy checks to physical stock.
+3. Repeat archive recovery, alert and bounded read checks on the runbook schedule. Use a dedicated test environment for capacity testing.

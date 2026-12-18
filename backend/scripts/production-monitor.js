@@ -129,6 +129,13 @@ async function run() {
     assert(payload.user?.role, "session profile payload missing user role");
   });
 
+  await check("statement reconciliation access", async () => {
+    const page = await request(`${FRONTEND_URL}/daily-close/books/reconciliation`);
+    const endpoint = await request(`${FRONTEND_URL}/_api/journal/reconciliation`);
+    assert(page.response.ok, `reconciliation page expected 2xx, got ${page.response.status}`);
+    assert(endpoint.response.status === 401 && typeof endpoint.payload.error === "string", "reconciliation accepted a signed-out request");
+  });
+
   await check("failed API path stays controlled", async () => {
     const requestId = crypto.randomUUID();
     const { response, payload } = await request(`${API_URL}/api/auth/me`, {

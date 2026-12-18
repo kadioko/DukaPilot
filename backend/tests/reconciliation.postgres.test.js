@@ -739,3 +739,50 @@ test("statement imports, matching and suspense preserve branch, journal and peri
   assert.equal(books.accounts.find(a => a.code === "SUSPENSE_IN").creditBalance, 150);
   assert.equal(books.debitTotal, books.creditTotal);
 });
+
+test("synthetic merchant pilot reconciles two accounts from opening balances through period close", async () => {
+  const { journal, owner, shopId, enable } = await autoFixture();
+  const reconcile = require("../src/controllers/statementReconciliation.controller");
+  const today = require("../src/lib/businessTime").tanzaniaDateKey();
+  const activated = await enable({ BANK: 50000, MOBILE: 20000 });
+  assert.equal(activated.code, 200);
+  const start = new Date(today + "T00:00:00+03:00");
+  for (const [paymentMethod, paymentRef, totalAmount] of [["BANK", "PILOT-BANK-SALE", 12000], ["MPESA", "PILOT-MOBILE-SALE", 8000]]) {
+    await db.sale.create({ data: { shopId, totalAmount, paymentMethod, paymentRef, createdAt: start } });
+  }
+  const runAccount = async ({ account, saleRef, saleAmount, fee, expected }) => {
+    const csv = [
+      "date,reference,amount,description",
+      [today, saleRef, saleAmount, "Synthetic sale"].join(","),
+      [today, saleRef + "-FEE", -fee, "Synthetic fee"].join(","),
+    ].join("\n");
+    assert.equal((await invoke(reconcile.importCsv, owner, { account, csv })).code, 201);
+    const query = { account, from: today, through: today, status: "ALL" };
+    const list = async () => (await invoke(reconcile.list, owner, {}, null, query)).data;
+    const lines = (await list()).lines;
+    const saleLine = lines.find(line => line.reference === saleRef);
+    const feeLine = lines.find(line => line.amount === -fee);
+    const detail = (await invoke(reconcile.detail, owner, {}, saleLine.id)).data;
+    assert.equal(detail.suggestions[0].exactReference, true);
+    const act = async (line, action, extra = {}) => invoke(reconcile.change, owner,
+      { action, confirm: true, day: today, reason: "Synthetic statement drill", requestKey: randomUUID(), ...extra }, line.id);
+    assert.equal((await act(saleLine, "MATCH", { entryIds: detail.suggestions[0].entries.map(entry => entry.id) })).code, 200);
+    assert.equal((await act(feeLine, "SUSPENSE")).data.status, "SUSPENSE");
+    assert.equal((await act(feeLine, "CLEAR", { category: "EXPENSES" })).data.status, "CLEARED");
+    const finished = await list();
+    assert.equal(finished.bookBalance, expected);
+    assert.equal(finished.unmatchedBookCount, 0);
+    assert.equal(finished.suspenseCount, 0);
+    assert.equal(finished.states.some(state => state.status === "OPEN"), false);
+  };
+  await runAccount({ account: "BANK", saleRef: "PILOT-BANK-SALE", saleAmount: 12000, fee: 500, expected: 61500 });
+  await runAccount({ account: "MOBILE", saleRef: "PILOT-MOBILE-SALE", saleAmount: 8000, fee: 200, expected: 27800 });
+  const report = (await invoke(journal.financials, owner, {}, null, { from: today, through: today })).data;
+  assert.equal(report.income.profit, 19300);
+  assert.equal(report.cash.closing, 89300);
+  assert.equal(report.debitTotal, report.creditTotal);
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+  assert.equal((await invoke(journal.close, owner, { day: yesterday, confirm: true })).code, 200);
+  assert.equal((await invoke(journal.post, owner, { day: yesterday, requestKey: randomUUID(), debit: "BANK", credit: "EXPENSES",
+    amount: 200, memo: "Synthetic locked-period check" })).code, 409);
+});

@@ -22,6 +22,10 @@ global.fetch = async (url, options = {}) => {
     headers["set-cookie"] = "dukapilot_token=mock; Path=/; HttpOnly; Secure";
     if (options.headers["X-Request-ID"]) headers["x-request-id"] = options.headers["X-Request-ID"];
   }
+  if (endpoint === "/api/journal/reconciliation" && process.env.TEST_RECONCILIATION_EXPOSED !== "1") {
+    status = 401;
+    body = { error: "unauthorized" };
+  }
   if (endpoint === "/api/dashboard") body = { summary: {} };
   if (endpoint === "/api/auth/me") {
     if (options.headers.Authorization) {
@@ -38,7 +42,7 @@ global.fetch = async (url, options = {}) => {
 require(${JSON.stringify(monitor)});
 `;
 
-function runMonitor(proxyFailure) {
+function runMonitor(proxyFailure, reconciliationExposed = false) {
   return spawnSync(process.execPath, ["-e", fixture], {
     encoding: "utf8",
     env: {
@@ -48,6 +52,7 @@ function runMonitor(proxyFailure) {
       MONITOR_LOGIN_PHONE: "test",
       MONITOR_LOGIN_PIN: "test",
       TEST_PROXY_FAILURE: proxyFailure ? "1" : "0",
+      TEST_RECONCILIATION_EXPOSED: reconciliationExposed ? "1" : "0",
     },
   });
 }
@@ -57,6 +62,7 @@ test("production monitor checks proxy login and authenticated session", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /OK same-origin proxy login/);
   assert.match(result.stdout, /OK same-origin proxy authenticated session/);
+  assert.match(result.stdout, /OK statement reconciliation access/);
 });
 
 test("production monitor reports an unavailable login proxy", () => {
@@ -64,4 +70,10 @@ test("production monitor reports an unavailable login proxy", () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /FAIL same-origin proxy login: proxy login expected 2xx, got 502/);
   assert.match(result.stderr, /FAIL same-origin proxy authenticated session/);
+});
+
+test("production monitor fails when a signed-out reconciliation request succeeds", () => {
+  const result = runMonitor(false, true);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /FAIL statement reconciliation access/);
 });
