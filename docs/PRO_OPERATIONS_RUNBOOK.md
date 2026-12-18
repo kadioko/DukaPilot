@@ -59,12 +59,30 @@ when someone reviews and acts on it.
    npm run db:restore-drill
    ```
 
+   For a local custom archive with a matching checksum manifest, the isolation
+   script creates a PostgreSQL container with no network and verifies operational,
+   journal and statement tables before stopping the container.
+
+   ```powershell
+   node scripts/isolated-restore.js "C:\path\to\dukapilot-backup.dump"
+   ```
+
 5. Verify the drill record includes: backup timestamp, restore start/end, target
    database name, row-count or smoke checks, operator, and result. Destroy the
    temporary restore database and export when the drill is complete, subject to
    the approved retention policy.
 6. Treat a failed backup or failed restore drill as a production operational
    incident. Fix it and repeat the drill before claiming recovery readiness.
+
+## Read load checks
+
+From `backend`, run `node scripts/read-load-drill.js` against a loopback
+test server populated with synthetic data. The default target is port 4000.
+For a small production check, set `LOAD_DRILL_ORIGIN` to
+`https://www.dukapilot.com`. Production runs use 30 read requests and
+three workers. The local profile uses 300 requests and 12 workers. The check
+verifies health, public catalog responses and signed-out reconciliation
+access. Record response counts, latency and errors with the run.
 
 ## Monitoring And Sentry Cadence
 

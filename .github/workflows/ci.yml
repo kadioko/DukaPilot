@@ -86,12 +86,16 @@ jobs:
               SELECT (SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL),
                      (SELECT count(*) FROM shops),
                      (SELECT count(*) FROM payment_sweeps),
-                     (SELECT count(*) FROM merchant_wallet_transactions)'
+                     (SELECT count(*) FROM merchant_wallet_transactions),
+                     (SELECT count(*) FROM journal_entries),
+                     (SELECT count(*) FROM statement_lines),
+                     (SELECT count(*) FROM statement_matches),
+                     (SELECT count(*) FROM supplier_quote_requests)'
           }
           original=$(snapshot dukapilot_test)
           restored=$(snapshot restore_check)
           test "$original" = "$restored"
-          echo "Restored migration, shop, sweep and transaction counts verified"
+          echo "Restored migration, shop, wallet, accounting and purchasing counts verified"
           DRILL
 
   frontend-typecheck:
