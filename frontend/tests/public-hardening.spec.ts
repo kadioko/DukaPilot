@@ -25,6 +25,8 @@ test("mobile Demo exposes sign-in details before its walkthrough", async ({ page
   await page.addInitScript(() => localStorage.setItem("dukapilot_language", "en"));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/demo?lang=en");
+  await expect(page.locator('meta[name="format-detection"]')).toHaveAttribute("content", /telephone=no/);
+  await expect(page.locator('a[href^="tel:"]').filter({ hasText: "255700000002" })).toHaveCount(0);
   const account = page.getByRole("heading", { name: "Duka la Amina", exact: true });
   const walkthrough = page.getByRole("heading", { name: "Demo flows to try", exact: true });
   await expect(account).toBeVisible();

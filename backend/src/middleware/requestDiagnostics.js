@@ -5,13 +5,11 @@ const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]
 
 function diagnosticRoute(req) {
   const path = req.path || String(req.originalUrl || req.url || "").split("?", 1)[0];
+  if (SLOW_DIAGNOSTIC_ROUTES.has(`${req.method} ${path}`)) return path;
   if (req.method === "GET" && path === "/api/auth/me") return path;
   if (req.method === "GET" && (path === "/api/dashboard" || path.startsWith("/api/dashboard/"))) return path;
   if (req.method === "POST" && path === "/api/products") return path;
   if (req.method === "PATCH" && /^\/api\/products\/[^/]+\/?$/i.test(path)) return "/api/products/:id";
-  if (req.method === "POST" && path === "/api/cash-sessions/open") return path;
-  if (req.method === "GET" && ["/api/products", "/api/products/summary", "/api/expenses", "/api/services", "/api/settings", "/api/barcodes/settings", "/api/debts/customers"].includes(path)) return path;
-  if (req.method === "PATCH" && path === "/api/settings/profile") return path;
   return null;
 }
 
@@ -23,6 +21,11 @@ const SLOW_DIAGNOSTIC_ROUTES = new Set([
   "GET /api/settings",
   "GET /api/barcodes/settings",
   "GET /api/debts/customers",
+  "GET /api/sales",
+  "POST /api/auth/login",
+  "POST /api/stock/adjust",
+  "POST /api/wallet/withdrawals/quote",
+  "POST /api/wallet/withdrawals",
   "POST /api/cash-sessions/open",
   "PATCH /api/settings/profile",
 ]);

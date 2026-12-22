@@ -106,6 +106,36 @@ test("slow-read diagnostics omit healthy fast requests but retain failed request
   assert.equal(JSON.stringify(entries).includes("period=week"), false);
 });
 
+test("login, adjustment, history and withdrawal diagnostics only log safe timing for abnormal requests", () => {
+  const entries = [];
+  const originalInfo = console.info;
+  console.info = (line) => entries.push(JSON.parse(line));
+  const routes = [
+    ["POST", "/api/auth/login"], ["POST", "/api/stock/adjust"], ["GET", "/api/sales"],
+    ["POST", "/api/wallet/withdrawals/quote"], ["POST", "/api/wallet/withdrawals"],
+  ];
+  try {
+    for (const [method, path] of routes) {
+      for (const status of [200, 401, 502]) {
+        const req = {
+          method, originalUrl: path + "?private=value", headers: { authorization: "private-header" },
+          body: { pin: "private-pin", phone: "private-phone", requestKey: "private-key" },
+        };
+        const res = makeResponse();
+        requestDiagnostics(req, res, () => {});
+        res.statusCode = status;
+        res.writableFinished = true;
+        res.emit("finish");
+      }
+    }
+  } finally {
+    console.info = originalInfo;
+  }
+  assert.deepEqual(entries.map(entry => [entry.method, entry.path]), routes);
+  assert.ok(entries.every(entry => entry.status === 502));
+  assert.equal(JSON.stringify(entries).includes("private"), false);
+});
+
 test("product edit outcomes can be correlated without logging the product ID", () => {
   const req = { method: "PATCH", path: "/api/products/private-product-id", headers: {} };
   const res = makeResponse();

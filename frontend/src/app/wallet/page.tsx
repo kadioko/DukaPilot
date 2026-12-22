@@ -39,6 +39,7 @@ type WithdrawalQuote = {
   phone: string;
   availableBalanceTzs: number;
   canWithdraw: boolean;
+  providerUnavailable?: boolean;
   platformFeeTzs: number;
   providerFeeTzs: number;
   totalDebitTzs: number;
@@ -169,6 +170,9 @@ export default function WalletPage() {
   }
 
   async function previewWithdrawal() {
+    if (saving) return;
+    setWithdrawalQuote(null);
+    setWithdrawalConfirmed(false);
     const amountTzs = amountOf(withdrawalAmount);
     if (!amountTzs || !withdrawalPhone.trim()) {
       setNotice(sw ? "Weka kiasi na namba ya kupokea pesa kwanza." : "Enter an amount and receiving number first.");
@@ -179,9 +183,7 @@ export default function WalletPage() {
     try {
       const result = await api.post<{ quote: WithdrawalQuote }>("/wallet/withdrawals/quote", { amountTzs, phone: withdrawalPhone }, lang);
       setWithdrawalQuote(result.quote);
-      setWithdrawalConfirmed(false);
     } catch (requestError) {
-      setWithdrawalQuote(null);
       setNotice(errorMessage(requestError, sw ? "Imeshindikana kupata makadirio ya kutoa pesa." : "Could not prepare the withdrawal quote."));
     } finally {
       setSaving(null);
@@ -191,7 +193,8 @@ export default function WalletPage() {
   async function submitWithdrawal(event: React.FormEvent) {
     event.preventDefault();
     const amountTzs = amountOf(withdrawalAmount);
-    if (!withdrawalQuote || !withdrawalConfirmed) {
+    if (saving) return;
+    if (!withdrawalQuote?.canWithdraw || !withdrawalConfirmed) {
       setNotice(sw ? "Pata makadirio, kisha thibitisha jumla ya makato." : "Preview the fees and confirm the total deduction first.");
       return;
     }
@@ -216,6 +219,9 @@ export default function WalletPage() {
       await load(1);
       setPage(1);
     } catch (requestError) {
+      // Keep the retry key if the response was lost, but require a fresh confirmation.
+      setWithdrawalQuote(null);
+      setWithdrawalConfirmed(false);
       setNotice(errorMessage(requestError, sw ? "Utoaji haukuanzishwa. Jaribu tena." : "The withdrawal could not be started. Try again."));
     } finally {
       setSaving(null);
@@ -277,9 +283,32 @@ export default function WalletPage() {
         </article>
 
         <article className="border border-gray-200 bg-white p-5"><div className="flex items-start justify-between gap-3"><div><h2 className="text-base font-bold text-gray-950">{sw ? "Toa pesa" : "Withdraw money"}</h2><p className="mt-1 text-sm leading-6 text-gray-600">{sw ? `Utaona makato ya DukaPilot (${(data?.config.feeBps || 0) / 100}%) na ya mtandao kabla ya kuthibitisha.` : `See the DukaPilot fee (${(data?.config.feeBps || 0) / 100}%) and provider fee before you confirm.`}</p></div><ArrowUpFromLine className="h-5 w-5 text-sky-700" /></div><button type="button" onClick={() => { setWithdrawalOpen((current) => !current); setDepositOpen(false); }} className="mt-4 inline-flex min-h-11 items-center gap-2 bg-sky-700 px-4 text-sm font-bold text-white hover:bg-sky-800">{withdrawalOpen ? (sw ? "Funga" : "Close") : (sw ? "Toa pesa" : "Withdraw")}</button>
-          {withdrawalOpen && <form onSubmit={submitWithdrawal} className="mt-4 grid gap-3 border-t border-gray-100 pt-4"><label className="grid gap-1 text-sm font-semibold text-gray-700"><span>{sw ? "Kiasi unachotaka kupokea (TZS)" : "Amount to receive (TZS)"}</span><input value={moneyInput(withdrawalAmount)} inputMode="numeric" onChange={(event) => { setWithdrawalAmount(event.target.value.replace(/\D/g, "")); setWithdrawalQuote(null); setWithdrawalConfirmed(false); }} placeholder={String(data?.config.minimumWithdrawalTzs || 5000)} className="min-h-11 border border-gray-300 bg-white px-3 text-base text-gray-950 outline-none focus:border-brand-600" /></label><label className="grid gap-1 text-sm font-semibold text-gray-700"><span>{sw ? "Namba ya kupokea pesa" : "Receiving phone"}</span><input value={withdrawalPhone} inputMode="tel" onChange={(event) => { setWithdrawalPhone(event.target.value); setWithdrawalQuote(null); setWithdrawalConfirmed(false); }} placeholder="+255 7..." className="min-h-11 border border-gray-300 bg-white px-3 text-base text-gray-950 outline-none focus:border-brand-600" /></label><button type="button" onClick={() => void previewWithdrawal()} disabled={saving === "quote"} className="inline-flex min-h-11 items-center justify-center gap-2 border border-sky-700 bg-white px-4 text-sm font-bold text-sky-800 hover:bg-sky-50 disabled:opacity-50">{saving === "quote" ? (sw ? "Inakokotoa..." : "Calculating...") : (sw ? "Angalia makato" : "Preview fees")}</button>
-            {withdrawalQuote && <div className={`border p-4 text-sm ${withdrawalQuote.canWithdraw ? "border-sky-200 bg-sky-50 text-sky-950" : "border-red-200 bg-red-50 text-red-900"}`}><div className="flex justify-between gap-4"><span>{sw ? "Utapokea" : "You receive"}</span><strong>{formatTZS(withdrawalQuote.amountTzs)}</strong></div><div className="mt-2 flex justify-between gap-4"><span>{sw ? "Ada ya DukaPilot" : "DukaPilot fee"}</span><span>{formatTZS(withdrawalQuote.platformFeeTzs)}</span></div><div className="mt-2 flex justify-between gap-4"><span>{sw ? "Ada ya mtandao" : "Provider fee"}</span><span>{formatTZS(withdrawalQuote.providerFeeTzs)}</span></div><div className="mt-3 flex justify-between gap-4 border-t border-current/20 pt-3 font-bold"><span>{sw ? "Jumla itakayokatwa" : "Total deducted"}</span><span>{formatTZS(withdrawalQuote.totalDebitTzs)}</span></div>{withdrawalQuote.recipientName && <p className="mt-3 text-xs">{sw ? "Mpokeaji" : "Recipient"}: {withdrawalQuote.recipientName}</p>}{!withdrawalQuote.canWithdraw && <p className="mt-3 font-semibold">{sw ? "Salio linalopatikana halitoshi kwa jumla hii." : "Your available balance is not enough for this total."}</p>}<label className="mt-4 flex min-h-11 items-start gap-2 text-xs font-semibold"><input type="checkbox" checked={withdrawalConfirmed} onChange={(event) => setWithdrawalConfirmed(event.target.checked)} className="mt-0.5" /><span>{sw ? "Nimekagua kiasi, namba na jumla ya makato." : "I have checked the amount, phone number, and total deduction."}</span></label></div>}
-            <button disabled={saving === "withdrawal" || !withdrawalQuote?.canWithdraw || !withdrawalConfirmed} className="inline-flex min-h-11 items-center justify-center gap-2 bg-sky-700 px-4 text-sm font-bold text-white hover:bg-sky-800 disabled:opacity-50">{saving === "withdrawal" ? (sw ? "Inatuma..." : "Sending...") : (sw ? "Thibitisha utoaji" : "Confirm withdrawal")}</button></form>}
+          {withdrawalOpen && <form onSubmit={submitWithdrawal} className="mt-4 border-t border-gray-100 pt-4">
+            <fieldset className="grid min-w-0 gap-3" disabled={!!saving}>
+              <label className="grid gap-1 text-sm font-semibold text-gray-700">
+                <span>{sw ? "Kiasi unachotaka kupokea (TZS)" : "Amount to receive (TZS)"}</span>
+                <input value={moneyInput(withdrawalAmount)} inputMode="numeric" onChange={(event) => { setWithdrawalAmount(event.target.value.replace(/\D/g, "")); setWithdrawalQuote(null); setWithdrawalConfirmed(false); }} placeholder={String(data?.config.minimumWithdrawalTzs || 5000)} className="min-h-11 border border-gray-300 bg-white px-3 text-base text-gray-950 outline-none focus:border-brand-600" />
+              </label>
+              <label className="grid gap-1 text-sm font-semibold text-gray-700">
+                <span>{sw ? "Namba ya kupokea pesa" : "Receiving phone"}</span>
+                <input value={withdrawalPhone} inputMode="tel" onChange={(event) => { setWithdrawalPhone(event.target.value); setWithdrawalQuote(null); setWithdrawalConfirmed(false); }} placeholder="+255 7..." className="min-h-11 border border-gray-300 bg-white px-3 text-base text-gray-950 outline-none focus:border-brand-600" />
+              </label>
+              <button type="button" onClick={() => void previewWithdrawal()} className="inline-flex min-h-11 items-center justify-center gap-2 border border-sky-700 bg-white px-4 text-sm font-bold text-sky-800 hover:bg-sky-50 disabled:opacity-50">{saving === "quote" ? (sw ? "Inakokotoa..." : "Calculating...") : (sw ? "Angalia makato" : "Preview fees")}</button>
+              {withdrawalQuote && <div className={`border p-4 text-sm ${withdrawalQuote.canWithdraw ? "border-sky-200 bg-sky-50 text-sky-950" : "border-red-200 bg-red-50 text-red-900"}`}>
+                <div className="flex justify-between gap-4"><span>{sw ? "Utapokea" : "You receive"}</span><strong>{formatTZS(withdrawalQuote.amountTzs)}</strong></div>
+                <div className="mt-2 flex justify-between gap-4"><span>{sw ? "Ada ya DukaPilot" : "DukaPilot fee"}</span><span>{formatTZS(withdrawalQuote.platformFeeTzs)}</span></div>
+                <div className="mt-2 flex justify-between gap-4"><span>{sw ? "Ada ya mtandao" : "Provider fee"}</span><span>{formatTZS(withdrawalQuote.providerFeeTzs)}</span></div>
+                <div className="mt-3 flex justify-between gap-4 border-t border-current/20 pt-3 font-bold"><span>{sw ? "Jumla itakayokatwa" : "Total deducted"}</span><span>{formatTZS(withdrawalQuote.totalDebitTzs)}</span></div>
+                <p className="mt-3 break-words text-xs">{sw ? "Mpokeaji" : "Recipient"}: {withdrawalQuote.recipientName} {withdrawalQuote.phone}</p>
+                {withdrawalQuote.canWithdraw
+                  ? <label className="mt-4 flex min-h-11 items-start gap-2 text-xs font-semibold"><input type="checkbox" checked={withdrawalConfirmed} onChange={(event) => setWithdrawalConfirmed(event.target.checked)} className="mt-0.5" /><span>{sw ? "Nimekagua kiasi, namba na jumla ya makato." : "I have checked the amount, phone number, and total deduction."}</span></label>
+                  : <p role="alert" className="mt-3 font-semibold">{withdrawalQuote.providerUnavailable
+                    ? (sw ? "Huduma ya kutoa pesa haipatikani kwa sasa. Jaribu tena baadaye." : "Withdrawals are temporarily unavailable. Try again later.")
+                    : (sw ? "Salio linalopatikana halitoshi kwa jumla hii." : "Your available balance is not enough for this total.")}</p>}
+              </div>}
+              <button disabled={!withdrawalQuote?.canWithdraw || !withdrawalConfirmed} className="inline-flex min-h-11 items-center justify-center gap-2 bg-sky-700 px-4 text-sm font-bold text-white hover:bg-sky-800 disabled:opacity-50">{saving === "withdrawal" ? (sw ? "Inatuma..." : "Sending...") : (sw ? "Thibitisha utoaji" : "Confirm withdrawal")}</button>
+            </fieldset>
+          </form>}
         </article>
       </section>}
 

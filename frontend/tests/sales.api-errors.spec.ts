@@ -16,6 +16,45 @@ async function mockSalesShell(page: import("@playwright/test").Page, productStat
   });
 }
 
+test("new POS searches cancel obsolete product and service requests; reconnect restores services", async ({ page }) => {
+  await mockSalesShell(page, 200);
+  let release = () => {};
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const held: string[] = [];
+  const cancelled: string[] = [];
+  let online = false;
+  page.on("requestfailed", request => {
+    if (request.url().includes("search=old")) cancelled.push(new URL(request.url()).pathname);
+  });
+  await page.route(/\/_?api\/(products|services)\?/, async route => {
+    const url = new URL(route.request().url());
+    const search = url.searchParams.get("search");
+    if (search === "old") {
+      held.push(url.pathname);
+      await pending;
+      return route.abort().catch(() => {});
+    }
+    if (url.pathname.endsWith("/products")) return route.fulfill({ json: { products: [], pagination: { total: 0 } } });
+    if (search === "wash" && !online) return route.abort("failed");
+    return route.fulfill({ json: { services: online ? [{ id: "wash", name: "Car wash", unit: "service", defaultSellingPrice: 5000 }] : [], total: online ? 1 : 0 } });
+  });
+  try {
+    await page.goto("/sales");
+    const search = page.getByPlaceholder(/search/i);
+    await search.fill("old");
+    await expect.poll(() => held.length).toBe(2);
+    await search.fill("wash");
+    await expect.poll(() => cancelled.sort()).toEqual(held.sort());
+    await expect(page.getByText(/Services could not be loaded/)).toBeVisible();
+    online = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.getByRole("button", { name: /Car wash/ })).toBeVisible();
+    await expect(page.getByText(/Services could not be loaded/)).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
 test("sales distinguishes a temporary server failure from a connection outage", async ({ page }) => {
   await mockSalesShell(page, 503);
   const unhandled: string[] = [];

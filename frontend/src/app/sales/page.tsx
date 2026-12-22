@@ -156,11 +156,15 @@ function receiptLabel(sale: SaleRecord) {
 }
 
 export default function SalesPage() {
+  return <AppShell><SalesContent /></AppShell>;
+}
+
+function SalesContent() {
   const lang = useLang();
   const { toast } = useToast();
   const syncingRef = useRef(false);
   const cartPanelRef = useRef<HTMLDivElement>(null);
-  const historyRequestRef = useRef(0);
+  const historyRequestRef = useRef<AbortController | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [services, setServices] = useState<Product[]>([]);
   const [servicePage, setServicePage] = useState(1);
@@ -242,30 +246,32 @@ export default function SalesPage() {
         setLegacyPendingCount(legacyPendingOfflineSalesCount());
       })
       .catch(() => setCanViewFinancials(false));
-    api.get<{ customers: CustomerRecord[] }>("/debts/customers")
+    const controller = new AbortController();
+    api.get<{ customers: CustomerRecord[] }>("/debts/customers", undefined, controller.signal)
       .then((d) => setCustomers(d.customers))
-      .catch(() => setCustomers([]));
-    api.get<{ settings: { shop?: { name?: string; allowVariableSalePrices?: boolean } } }>("/settings")
+      .catch(() => { if (!controller.signal.aborted) setCustomers([]); });
+    api.get<{ settings: { shop?: { name?: string; allowVariableSalePrices?: boolean } } }>("/settings", undefined, controller.signal)
       .then((data) => {
         setShopName(data.settings.shop?.name || "DukaPilot");
         setVariablePricesEnabled(data.settings.shop?.allowVariableSalePrices === true);
       })
       .catch(() => {});
-    api.get<{ settings: Partial<typeof barcodeSettings> }>("/barcodes/settings")
+    api.get<{ settings: Partial<typeof barcodeSettings> }>("/barcodes/settings", undefined, controller.signal)
       .then((data) => setBarcodeSettings((current) => ({ ...current, ...data.settings })))
       .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoadingProducts(true);
       setProductError("");
       try {
         const query = new URLSearchParams({ page: String(productPage), limit: "100", usage: "FOR_SALE" });
         if (search.trim()) query.set("search", search.trim());
-        const data = await api.getRecoverable<{ products: Product[]; pagination: { total: number } }>(`/products?${query.toString()}`, lang);
-        if (cancelled) return;
+        const data = await api.getRecoverable<{ products: Product[]; pagination: { total: number } }>(`/products?${query.toString()}`, lang, controller.signal);
+        if (controller.signal.aborted) return;
         setProducts((current) => {
           if (productPage === 1) return data.products;
           const known = new Set(current.map((product) => product.id));
@@ -273,37 +279,37 @@ export default function SalesPage() {
         });
         setProductTotal(data.pagination.total);
       } catch (error) {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setProducts([]);
           setProductTotal(0);
           setProductError(error instanceof Error ? error.message : (lang === "sw" ? "Bidhaa hazikupatikana kwa sasa." : "Products could not be loaded right now."));
         }
       } finally {
-        if (!cancelled) setLoadingProducts(false);
+        if (!controller.signal.aborted) setLoadingProducts(false);
       }
     }, search.trim() ? 250 : 0);
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [lang, productPage, productRevision, search]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
         const query = new URLSearchParams({ page: String(servicePage), limit: "100", search: search.trim() });
-        const data = await api.get<{ services: Array<{ id: string; name: string; unit: string; defaultSellingPrice: number }>; total: number }>(`/services?${query}`);
-        if (cancelled) return;
+        const data = await api.get<{ services: Array<{ id: string; name: string; unit: string; defaultSellingPrice: number }>; total: number }>(`/services?${query}`, lang, controller.signal);
+        if (controller.signal.aborted) return;
         const mapped: Product[] = data.services.map((service) => ({ id: `service:${service.id}`, serviceId: service.id, name: service.name, unit: service.unit, sellingPrice: service.defaultSellingPrice, buyingPrice: null, currentStock: 0, doesNotExpire: true }));
         setServices((current) => servicePage === 1 ? mapped : [...current, ...mapped.filter((item) => !current.some((old) => old.id === item.id))]);
         setServiceTotal(data.total);
         setServiceError("");
       } catch {
-        if (!cancelled) { setServices([]); setServiceTotal(0); setServiceError(lang === "sw" ? "Huduma hazikupatikana. Jaribu tena." : "Services could not be loaded. Try again."); }
+        if (!controller.signal.aborted) { setServices([]); setServiceTotal(0); setServiceError(lang === "sw" ? "Huduma hazikupatikana. Jaribu tena." : "Services could not be loaded. Try again."); }
       }
     }, search.trim() ? 250 : 0);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [lang, search, servicePage, productRevision]);
 
   const refreshProducts = useCallback(() => {
@@ -311,6 +317,12 @@ export default function SalesPage() {
     setServicePage(1);
     setProductRevision((current) => current + 1);
   }, []);
+
+  useEffect(() => {
+    if (!productError && !serviceError) return;
+    window.addEventListener("online", refreshProducts);
+    return () => window.removeEventListener("online", refreshProducts);
+  }, [productError, serviceError, refreshProducts]);
 
   const syncPendingSales = useCallback(async () => {
     if (syncingRef.current || !offlineScope) return;
@@ -478,7 +490,9 @@ export default function SalesPage() {
   }, [historySearchInput]);
 
   const fetchHistory = useCallback(async () => {
-    const requestId = ++historyRequestRef.current;
+    historyRequestRef.current?.abort();
+    const controller = new AbortController();
+    historyRequestRef.current = controller;
     setHistoryLoading(true);
     setHistoryError("");
     try {
@@ -489,8 +503,8 @@ export default function SalesPage() {
       if (historyFilters.status) query.set("status", historyFilters.status);
       if (historyFilters.from) query.set("from", new Date(`${historyFilters.from}T00:00:00.000+03:00`).toISOString());
       if (historyFilters.to) query.set("to", new Date(`${historyFilters.to}T23:59:59.999+03:00`).toISOString());
-      const data = await api.get<{ sales: SaleRecord[]; total: number }>(`/sales?${query.toString()}`, lang);
-      if (requestId !== historyRequestRef.current) return;
+      const data = await api.get<{ sales: SaleRecord[]; total: number }>(`/sales?${query.toString()}`, lang, controller.signal);
+      if (controller.signal.aborted) return;
       setHistoryTotal(data.total);
       const totalPages = Math.max(1, Math.ceil(data.total / limit));
       if (historyPage > totalPages) {
@@ -499,16 +513,17 @@ export default function SalesPage() {
       }
       setRecentSales(Array.isArray(data.sales) ? data.sales : []);
     } catch (error) {
-      if (requestId === historyRequestRef.current) {
+      if (!controller.signal.aborted) {
         setHistoryError(error instanceof Error ? error.message : (lang === "sw" ? "Historia ya mauzo haikupatikana kwa sasa." : "Sales history could not be loaded right now."));
       }
     } finally {
-      if (requestId === historyRequestRef.current) setHistoryLoading(false);
+      if (!controller.signal.aborted) setHistoryLoading(false);
     }
   }, [historyFilters, historyPage, lang]);
 
   useEffect(() => {
     if (view === "history") void fetchHistory();
+    return () => historyRequestRef.current?.abort();
   }, [view, fetchHistory]);
 
   function updateHistoryFilter(field: keyof typeof historyFilters, value: string) {
@@ -901,13 +916,16 @@ export default function SalesPage() {
     setRestocking(true);
     try {
       const result = await api.post<{ product: Product }>("/stock/adjust", { ...payload, requestKey: restockRequestRef.current.key }, lang);
+      if (result?.product?.id !== payload.productId) {
+        throw new ApiError(t("auth.error.unexpectedResponse", lang), undefined, 200, undefined, "INVALID_RESPONSE");
+      }
       restockRequestRef.current = null;
       setProducts((current) => current.map((product) => product.id === result.product.id ? result.product : product));
       toast(lang === "sw" ? `Stock ya ${restockProduct.name} imeongezwa.` : `${restockProduct.name} restocked.`, "success");
       setRestockProduct(null);
       setRestockQuantity("");
     } catch (error: unknown) {
-      const uncertain = error instanceof ApiError && (error.failureType === "NETWORK" || error.failureType === "TIMEOUT" || (error.status || 0) >= 500);
+      const uncertain = error instanceof ApiError && (["NETWORK", "TIMEOUT", "INVALID_RESPONSE"].includes(error.failureType || "") || (error.status || 0) >= 500);
       if (uncertain) {
         toast(lang === "sw"
           ? "Jibu limepotea; stock inaweza kuwa tayari imeongezwa. Jaribu tena bila kubadilisha idadi ili kuthibitisha salama."
@@ -922,7 +940,7 @@ export default function SalesPage() {
   }
 
   return (
-    <AppShell>
+    <>
       <div className="max-w-5xl mx-auto pb-24 lg:pb-6">
         {/* Success toast */}
 
@@ -1543,6 +1561,6 @@ export default function SalesPage() {
       )}
       {unknownBarcode && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-sm rounded-lg bg-white p-5 shadow-xl"><h2 className="font-bold text-gray-900">{lang === "sw" ? "Barcode haijapatikana" : "This barcode was not found."}</h2><p className="mt-2 text-sm text-gray-600">{unknownBarcode}</p><div className="mt-4 flex gap-2"><button onClick={() => { setSearch(unknownBarcode); setProductPage(1); setUnknownBarcode(null); }} className="flex-1 rounded-lg border border-gray-300 py-2 text-sm font-semibold">{lang === "sw" ? "Tafuta" : "Search manually"}</button><button onClick={() => { window.location.href = `/inventory?barcode=${encodeURIComponent(unknownBarcode)}&action=add`; }} className="flex-1 rounded-lg bg-brand-600 py-2 text-sm font-semibold text-white">{lang === "sw" ? "Ongeza bidhaa" : "Add new product"}</button></div><button onClick={() => setUnknownBarcode(null)} className="mt-3 w-full text-sm text-gray-500">{t("common.cancel", lang)}</button></div></div>}
       {scannedProduct && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-sm rounded-lg bg-white p-5 shadow-xl"><h2 className="font-bold text-gray-900">{lang === "sw" ? "Bidhaa imescanwa" : "Product scanned"}</h2><p className="mt-2 text-sm text-gray-600">{scannedProduct.name}</p><div className="mt-4 flex gap-2"><button onClick={() => setScannedProduct(null)} className="flex-1 rounded-lg border border-gray-300 py-2 text-sm font-semibold">{t("common.cancel", lang)}</button><button onClick={() => { addToCart(scannedProduct); setScannedProduct(null); toast(lang === "sw" ? "Bidhaa imeongezwa." : "Product added.", "success"); }} className="flex-1 rounded-lg bg-brand-600 py-2 text-sm font-semibold text-white">{lang === "sw" ? "Ongeza cart" : "Add to cart"}</button></div></div></div>}
-    </AppShell>
+    </>
   );
 }

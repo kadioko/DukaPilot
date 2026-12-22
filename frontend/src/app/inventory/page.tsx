@@ -184,6 +184,10 @@ function expiryStatus(p: Product, lang: string): { label: string; color: string 
 }
 
 export default function InventoryPage() {
+  return <AppShell><InventoryContent /></AppShell>;
+}
+
+function InventoryContent() {
   const lang = useLang();
   const { toast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
@@ -269,9 +273,14 @@ export default function InventoryPage() {
   const [stockCountScannerOpen, setStockCountScannerOpen] = useState(false);
   const [stockCountCode, setStockCountCode] = useState("");
 
+  const summaryController = useRef<AbortController | null>(null);
   const fetchStockSummary = useCallback(async () => {
+    summaryController.current?.abort();
+    const controller = new AbortController();
+    summaryController.current = controller;
     try {
-      const data = await api.get<{ summary: StockSummary }>("/products/summary");
+      const data = await api.get<{ summary: StockSummary }>("/products/summary", undefined, controller.signal);
+      if (controller.signal.aborted) return;
       if (!data.summary || typeof data.summary !== "object") return;
       setStockSummary({
         total: Number(data.summary.total) || 0,
@@ -283,7 +292,9 @@ export default function InventoryPage() {
       });
       setStockSummaryError(false);
     } catch {
-      setStockSummaryError(true);
+      if (!controller.signal.aborted) setStockSummaryError(true);
+    } finally {
+      if (summaryController.current === controller) summaryController.current = null;
     }
   }, []);
 
@@ -333,7 +344,19 @@ export default function InventoryPage() {
 
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
   useEffect(() => () => { latestLoad.current++; productLoadController.current?.abort(); }, []);
-  useEffect(() => { fetchStockSummary(); }, [fetchStockSummary]);
+  useEffect(() => {
+    void fetchStockSummary();
+    return () => summaryController.current?.abort();
+  }, [fetchStockSummary]);
+  useEffect(() => {
+    if (!listError && !stockSummaryError) return;
+    const reconnect = () => {
+      if (listError && !productLoadController.current) void fetchProducts();
+      if (stockSummaryError && !summaryController.current) void fetchStockSummary();
+    };
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [listError, stockSummaryError, fetchProducts, fetchStockSummary]);
   useEffect(() => {
     const timeout = window.setTimeout(() => setSettledSearch(search.trim()), 300);
     return () => window.clearTimeout(timeout);
@@ -527,9 +550,9 @@ export default function InventoryPage() {
         }));
       }
       const response = editProduct
-        ? await api.patch<{ product: Product }>(`/products/${editProduct.id}`, body)
+        ? await api.patch<{ product: Product }>(`/products/${editProduct.id}`, body, lang)
         : await api.post<{ product: Product }>("/products", body, lang);
-      if (!response?.product?.id) {
+      if (!response?.product?.id || (editProduct && response.product.id !== editProduct.id)) {
         throw new ApiError(t("auth.error.unexpectedResponse", lang), undefined, 200, undefined, "INVALID_RESPONSE");
       }
       if (editProduct) {
@@ -617,14 +640,17 @@ export default function InventoryPage() {
       const response = await api.post<{ product: Product }>("/stock/adjust", {
         ...payload,
         requestKey: adjustRequestRef.current.key,
-      });
+      }, lang);
+      if (response?.product?.id !== payload.productId) {
+        throw new ApiError(t("auth.error.unexpectedResponse", lang), undefined, 200, undefined, "INVALID_RESPONSE");
+      }
       adjustRequestRef.current = null;
       setProducts((current) => current.map((product) => product.id === response.product.id ? response.product : product));
       setAdjustProduct(null);
       toast(lang === "sw" ? "Stock imebadilishwa." : "Stock updated.", "success");
       await fetchProducts(true);
     } catch (e: unknown) {
-      const uncertain = e instanceof ApiError && (e.failureType === "NETWORK" || e.failureType === "TIMEOUT" || (e.status || 0) >= 500);
+      const uncertain = e instanceof ApiError && (["NETWORK", "TIMEOUT", "INVALID_RESPONSE"].includes(e.failureType || "") || (e.status || 0) >= 500);
       if (uncertain) {
         toast(lang === "sw"
           ? "Jibu limepotea; mabadiliko yanaweza kuwa yamehifadhiwa. Jaribu tena bila kubadilisha taarifa ili kuangalia salama."
@@ -858,7 +884,7 @@ export default function InventoryPage() {
     p.sellingPrice > 0 ? (((p.sellingPrice - p.buyingPrice) / p.sellingPrice) * 100).toFixed(0) : "0";
 
   return (
-    <AppShell>
+    <>
       <div className="max-w-5xl mx-auto pb-24 lg:pb-6">
         {/* Header */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -1423,7 +1449,7 @@ export default function InventoryPage() {
       {showCsvImport && <Modal title={lang === "sw" ? "Ingiza bidhaa kwa CSV" : "Import products from CSV"} onClose={() => setShowCsvImport(false)}><div className="space-y-4"><ol className="space-y-2 text-sm leading-6 text-gray-700"><li>{lang === "sw" ? "1. Pakua template, kisha ifungue kwa Excel au Google Sheets." : "1. Download the template and open it in Excel or Google Sheets."}</li><li>{lang === "sw" ? "2. Jaza jina na bei ya kununua. Bei ya kuuza inahitajika tu kwa bidhaa za kuuza." : "2. Add each name and buying price. Selling price is required only for products for sale."}</li><li>{lang === "sw" ? "3. Weka isInternalUse kuwa true kwa chakula cha mifugo, mbegu au viungo visivyouzwa. Bei ya jumla itumike kwa bidhaa zinazouzwa tu." : "3. Set isInternalUse to true for feed, seed or ingredients not sold to customers. Wholesale pricing is only for saleable products."}</li><li>{lang === "sw" ? "4. Hifadhi kama CSV, kisha chagua file hapa chini." : "4. Save as CSV, then choose the file below."}</li></ol><button type="button" onClick={downloadCsvTemplate} className="inline-flex items-center gap-2 text-sm font-semibold text-brand-700 hover:text-brand-900"><Download className="h-4 w-4" />{lang === "sw" ? "Pakua CSV template" : "Download CSV template"}</button><label className="grid gap-2 rounded-lg border border-dashed border-gray-300 p-4 text-sm font-medium text-gray-700"><span>{lang === "sw" ? "Chagua CSV file" : "Choose CSV file"}</span><input type="file" accept=".csv,text/csv" onChange={(event) => { setCsvFile(event.target.files?.[0] || null); setCsvErrors([]); }} className="block w-full text-sm" />{csvFile && <span className="text-xs font-normal text-gray-500">{csvFile.name}</span>}</label><p className="text-xs leading-5 text-gray-500">{lang === "sw" ? "SKU, stock ya kuanzia, minimum stock, barcode na expiry date ni hiari. wholesaleMinQty pia ni hiari; ukiweka jumla bila idadi, mfumo utatumia 5. Stock ya kuanzia ni 0 na minimum stock ni 5 ukiiacha wazi. Bei za TZS zinaweza kuandikwa 12500, 12,500, 12 500, au TZS 12,500." : "SKU, opening stock, minimum stock, barcode, and expiry date are optional. wholesaleMinQty is also optional; enabled wholesale products default to 5 units. Blank opening stock is 0 and minimum stock is 5. TZS prices can be written as 12500, 12,500, 12 500, or TZS 12,500."}</p>{csvErrors.length > 0 && <section aria-live="polite" className="max-h-48 overflow-y-auto rounded-lg border border-red-200 bg-red-50 p-3"><p className="text-sm font-bold text-red-900">{lang === "sw" ? "Rekebisha makosa haya, kisha chagua file tena:" : "Fix these errors, then choose the file again:"}</p><ul className="mt-2 space-y-1.5 text-xs leading-5 text-red-800">{csvErrors.map((item, index) => <li key={`${item.row}-${item.field}-${index}`}><strong>{lang === "sw" ? "Mstari" : "Row"} {item.row || 1}{item.field ? ` - ${item.field}` : ""}:</strong> {item.message}</li>)}</ul></section>}<div className="flex gap-2"><button type="button" onClick={() => setShowCsvImport(false)} className="flex-1 rounded-lg border border-gray-300 py-2.5 text-sm font-semibold text-gray-700">{t("common.cancel", lang)}</button><button type="button" onClick={importCsv} disabled={!csvFile || csvImporting} className="flex-1 rounded-lg bg-brand-600 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{csvImporting ? (lang === "sw" ? "Inaingiza..." : "Importing...") : (lang === "sw" ? "Ingiza bidhaa" : "Import products")}</button></div></div></Modal>}
       {stockCountScannerOpen && <BarcodeScanner onClose={() => setStockCountScannerOpen(false)} onDetected={scanStockCount} />}
       {labelProduct && <Modal title={lang === "sw" ? "Chapisha label" : "Print label"} onClose={() => setLabelProduct(null)}><LabelComposer products={[labelProduct]} initialProductIds={[labelProduct.id]} compact /></Modal>}
-    </AppShell>
+    </>
   );
 }
 

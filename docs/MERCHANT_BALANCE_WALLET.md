@@ -74,6 +74,14 @@ it does not generate a second collection request.
    credits that return the held principal and both fees. A delayed or uncertain
    result remains in review until the provider record is reconciled.
 
+An [nTZS quote](https://www.ntzs.co.tz/developers/docs/disbursements) with
+`balance.sufficient: false` and a null `quoteId` is a price preview only.
+The merchant cannot confirm it. If their own ledger covers the total, show
+temporary unavailability and check the provider balance against liabilities
+in Admin. Otherwise show insufficient merchant balance. Never expose the
+pooled balance or signed quote ID in the preview. Missing or inconsistent
+fees, amounts or authorization are provider errors; do not reserve funds.
+
 The default DukaPilot fee is 2% (`200` basis points), rounded up to whole TZS.
 The recipient amount stays the amount the owner requested; provider fees are
 shown separately and are not silently absorbed by DukaPilot. The default

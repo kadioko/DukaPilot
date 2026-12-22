@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
+  // Demo phone numbers are login credentials, not links to dial.
+  formatDetection: { telephone: false },
   title: "DukaPilot Demo - POS Tanzania and Duka Stock Management",
   description:
     "Try the DukaPilot demo for Tanzanian shops and service businesses. See POS sales, inventory, quotations, debts, expenses, supplier orders, and AI Assistant workflows.",
