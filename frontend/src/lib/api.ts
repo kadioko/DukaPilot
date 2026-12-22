@@ -463,6 +463,8 @@ async function retryNetworkRequest<T>(
   retryReporting: ApiFailureReporting,
   retryGatewayErrors = false,
 ): Promise<T> {
+  const startedAt = Date.now();
+  const initialBranch = selectedBranchId();
   let attempt = 1;
   while (true) {
     try {
@@ -481,6 +483,13 @@ async function retryNetworkRequest<T>(
 
       await new Promise((resolve) => setTimeout(resolve, apiRetryDelayMs(attempt, error.failureType)));
       if (options.signal?.aborted) throw new DOMException("Request cancelled", "AbortError");
+      // A suspended tab may resume a retry timer minutes later. Do not replay
+      // stale credentials or an adjustment after the user switched branches.
+      if ((path === "/auth/login" && Date.now() - startedAt > 2 * REQUEST_TIMEOUT_MS)
+        || (path === "/stock/adjust" && selectedBranchId() !== initialBranch)) {
+        if (error.request) reportApiFailure(error, error.request, retryReporting);
+        throw error;
+      }
       attempt += 1;
     }
   }
@@ -499,7 +508,7 @@ async function readRequest<T>(path: string, lang?: Lang, signal?: AbortSignal): 
 
 export const api = {
   get: <T>(path: string, lang?: Lang, signal?: AbortSignal) => readRequest<T>(path, lang, signal),
-  getRecoverable: <T>(path: string, lang?: Lang) => retryNetworkRequest<T>(path, {}, lang, "deferred", "deferred", true),
+  getRecoverable: <T>(path: string, lang?: Lang, signal?: AbortSignal) => retryNetworkRequest<T>(path, { signal }, lang, "deferred", "deferred", true),
   getBackground: <T>(path: string, lang?: Lang) => backgroundRequest<T>(path, {}, lang),
   postBackground: <T>(path: string, body: unknown, lang?: Lang) =>
     backgroundRequest<T>(path, { method: "POST", body: JSON.stringify(body) }, lang),
@@ -511,6 +520,16 @@ export const api = {
       // A final transport failure is queued locally by the POS and retried
       // with the same clientReference; the sync history is the durable signal.
       return retryNetworkRequest<T>(path, options, lang, "deferred", "deferred");
+    }
+    if (
+      path === "/stock/adjust" &&
+      typeof body === "object" && body !== null &&
+      "productId" in body && typeof body.productId === "string" && body.productId &&
+      "requestKey" in body && typeof body.requestKey === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestKey)
+    ) {
+      // StockMovement deduplicates this product/key and rejects changed payloads.
+      return retryNetworkRequest<T>(path, options, lang, "deferred", "default", true);
     }
     if (
       path === "/products" &&

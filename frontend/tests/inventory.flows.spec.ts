@@ -60,6 +60,7 @@ test("inventory supports add, edit, and stock adjustment flows", async ({ page }
   const apiRequestIds: string[] = [];
   const productCreateAttempts = new Map<string, number>();
   let adjustmentRequestKey: string | null = null;
+  let adjustmentAttempts = 0;
   let adjustmentApplied = false;
   const products = [
     {
@@ -238,6 +239,7 @@ test("inventory supports add, edit, and stock adjustment flows", async ({ page }
   });
 
   await page.route("**/*api/stock/adjust", async (route) => {
+    adjustmentAttempts += 1;
     const body = JSON.parse(route.request().postData() || "{}");
     expect(body.requestKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     if (adjustmentRequestKey) expect(body.requestKey).toBe(adjustmentRequestKey);
@@ -365,10 +367,9 @@ test("inventory supports add, edit, and stock adjustment flows", async ({ page }
   await page.getByLabel(/new quantity|idadi mpya/i).fill("25");
   await page.getByLabel(/note|maelezo/i).fill("Stock take correction");
   await page.getByLabel(/^save$|^hifadhi$/i).click();
-  await expect(page.getByText(/response was lost; the stock change may already be saved/i)).toBeVisible();
-  await page.getByLabel(/^save$|^hifadhi$/i).click();
-
   await expect(page.getByText(/25 pcs/)).toBeVisible();
+  expect(adjustmentAttempts).toBe(2);
+  await expect(page.getByText(/response was lost; the stock change may already be saved/i)).toHaveCount(0);
 
   await page.getByLabel(/actions for sukari brown|vitendo vya sukari brown/i).click();
   await page.getByRole("button", { name: /^edit$|^hariri$/i }).click();
@@ -799,7 +800,7 @@ test("inventory filters stock status, supplier, and expiry without hiding other 
   await expect(page.getByText("Spark Plug")).not.toBeVisible();
 });
 
-test("inventory makes unavailable summary counts explicit and allows recovery", async ({ page }) => {
+for (const recovery of ["manual", "reconnect"]) test(`inventory makes unavailable counts explicit and supports ${recovery} recovery`, async ({ page }) => {
   let summaryAttempts = 0;
   let allowSummarySuccess = false;
   await page.addInitScript(() => localStorage.setItem("dukapilot_token", "playwright-merchant-token"));
@@ -823,7 +824,8 @@ test("inventory makes unavailable summary counts explicit and allows recovery", 
   await expect(page.getByRole("button", { name: /All Products.*-/ })).toBeVisible();
   const failedAttempts = summaryAttempts;
   allowSummarySuccess = true;
-  await page.getByRole("button", { name: "Retry" }).first().click();
+  if (recovery === "manual") await page.getByRole("button", { name: "Retry" }).first().click();
+  else await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect.poll(() => summaryAttempts).toBe(failedAttempts + 1);
   await expect(page.getByRole("button", { name: /All Products.*3/ })).toBeVisible();
 });

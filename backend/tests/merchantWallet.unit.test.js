@@ -549,6 +549,60 @@ test("withdrawal quotes use nTZS's quoted nested provider fee", async () => {
     assert.equal(quote.providerFeeTzs, 382);
     assert.equal(quote.totalDebitTzs, 10582);
     assert.equal(quote.canWithdraw, true);
+    assert.equal("quoteId" in quote, false);
+  } finally {
+    ntzs.request = originalRequest;
+    restore();
+  }
+});
+
+test("a correctly priced but unsigned nTZS quote never reserves or sends money", async () => {
+  const restore = merchantEnvironment();
+  const originalRequest = ntzs.request;
+  try {
+    let balanceTzs = 10000;
+    const wallet = loadWallet({
+      merchantWallet: { findUnique: async () => ({ balanceTzs }) },
+      merchantWalletTransaction: { findUnique: async () => null },
+      $transaction: () => assert.fail("an unavailable withdrawal must not reserve funds"),
+    });
+    const input = { shopId: "shop-1", amountTzs: 10000, phone: "0713712057" };
+    const provider = {
+      quoteId: null, balance: { sufficient: false, availableTzs: 4000 },
+      receiveAmountTzs: 10000, burnAmountTzs: 10382, fees: { totalFeeTzs: 382 },
+    };
+    ntzs.request = async (path) => {
+      assert.equal(path, "/withdrawals/quote");
+      return provider;
+    };
+    const low = await wallet.getWithdrawalQuote(input);
+    assert.equal(low.canWithdraw, false);
+    assert.equal(low.providerUnavailable, false);
+    assert.equal(low.availableBalanceTzs, 10000);
+    assert.equal(low.totalDebitTzs, 10582);
+    assert.equal("balance" in low, false);
+    balanceTzs = 20000;
+    const funded = await wallet.getWithdrawalQuote(input);
+    assert.equal(funded.canWithdraw, false);
+    assert.equal(funded.providerUnavailable, true);
+    await assert.rejects(wallet.createWithdrawal({
+      ...input, userId: "owner-1", requestKey: "11111111-1111-4111-8111-111111111111",
+      confirmedQuote: { ...funded, canWithdraw: true, quoteId: "untrusted" },
+    }), { code: "WITHDRAWAL_UNAVAILABLE", status: 409 });
+
+    for (const [override, code] of [
+      [{ receiveAmountTzs: 9999 }, "WITHDRAWAL_QUOTE_MISMATCH"],
+      [{ burnAmountTzs: 10000 }, "WITHDRAWAL_QUOTE_MISMATCH"],
+      [{ burnAmountTzs: undefined }, "PROVIDER_AMOUNT_INVALID"],
+      [{ fees: {} }, "PROVIDER_AMOUNT_INVALID"],
+      [{ fees: { totalFeeTzs: false } }, "PROVIDER_AMOUNT_INVALID"],
+      [{ balance: { sufficient: true } }, "WITHDRAWAL_QUOTE_INVALID"],
+      [{ balance: undefined }, "WITHDRAWAL_QUOTE_INVALID"],
+      [{ quoteId: "contradictory" }, "WITHDRAWAL_QUOTE_INVALID"],
+    ]) {
+      ntzs.request = async () => ({ ...provider, ...override });
+      await assert.rejects(wallet.getWithdrawalQuote(input), { code, status: 502 });
+    }
   } finally {
     ntzs.request = originalRequest;
     restore();

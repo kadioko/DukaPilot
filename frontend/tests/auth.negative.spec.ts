@@ -63,8 +63,32 @@ test("retries a transient login network failure once", async ({ page }) => {
   expect(attempts).toBe(2);
 });
 
+test("a suspended sign-in does not resend a stale PIN when the browser wakes up", async ({ page }) => {
+  let attempts = 0;
+  await page.addInitScript(() => localStorage.setItem("dukapilot_language", "en"));
+  await page.route("**/*api/auth/login", async (route) => {
+    attempts += 1;
+    await page.evaluate(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() + 300_000;
+    });
+    await route.abort("failed");
+  });
+  await page.goto("/");
+  await page.locator('input[type="tel"]').fill("+255700000003");
+  await page.locator('input[inputmode="numeric"]').fill("9999");
+  await page.locator('form button[type="submit"]').click();
+  await expect(page.getByText(/check your connection|angalia intaneti/i)).toBeVisible();
+  expect(attempts).toBe(1);
+});
+
 test("keeps a merchant on the current page and offers retry when session lookup is offline", async ({ page }) => {
   let sessionAttempts = 0;
+  const inventoryReads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/\/products(\/summary)?$/.test(path)) inventoryReads.push(path);
+  });
   await page.addInitScript(() => {
     window.localStorage.setItem("dukapilot_token", "playwright-merchant-token");
     window.localStorage.setItem("dukapilot_language", "en");
@@ -88,8 +112,11 @@ test("keeps a merchant on the current page and offers retry when session lookup 
 
   await expect(page).toHaveURL(/\/inventory$/);
   await expect(page.getByRole("alert").filter({ hasText: "Your sign-in is still saved" })).toBeVisible();
+  expect(inventoryReads).toEqual([]);
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("heading", { name: /inventory/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add Product", exact: true })).toBeVisible();
+  await expect.poll(() => inventoryReads.some(path => path.endsWith("/products/summary"))).toBe(true);
   expect(sessionAttempts).toBe(4);
 });
 

@@ -720,11 +720,20 @@ async function providerWithdrawalQuote({ shopId, amountTzs, phone }) {
     method: "POST",
     body: JSON.stringify({ userId: ntzs.merchantWalletUserId(), amountTzs: amount, phoneNumber: ntzsPhone(normalizedPhone) }),
   });
+  const quotedAmounts = [provider?.receiveAmountTzs, provider?.burnAmountTzs, provider?.fees?.totalFeeTzs ?? provider?.totalFeeTzs];
+  if (!quotedAmounts.every(value => typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value)))) {
+    throw failure("The provider did not return complete withdrawal amounts.", 502, "PROVIDER_AMOUNT_INVALID");
+  }
   const providerFeeTzs = withdrawalProviderFeeTzs(provider);
-  const receiveAmountTzs = optionalWholeTzs(provider.receiveAmountTzs ?? amount, "Provider receive amount");
-  const burnAmountTzs = optionalWholeTzs(provider.burnAmountTzs ?? amount + providerFeeTzs, "Provider withdrawal total");
-  if (receiveAmountTzs !== amount || burnAmountTzs !== amount + providerFeeTzs || typeof provider.quoteId !== "string" || !provider.quoteId.trim()) {
+  const receiveAmountTzs = optionalWholeTzs(provider.receiveAmountTzs, "Provider receive amount");
+  const burnAmountTzs = optionalWholeTzs(provider.burnAmountTzs, "Provider withdrawal total");
+  if (receiveAmountTzs !== amount || burnAmountTzs !== amount + providerFeeTzs) {
     throw failure("The withdrawal quote did not match the requested amount.", 502, "WITHDRAWAL_QUOTE_MISMATCH");
+  }
+  // nTZS can price a payout without issuing a signed, executable quote.
+  const insufficientFunds = provider.balance?.sufficient === false && provider.quoteId === null;
+  if (!insufficientFunds && (provider.balance?.sufficient === false || typeof provider.quoteId !== "string" || !provider.quoteId.trim())) {
+    throw failure("The provider did not authorize the withdrawal quote.", 502, "WITHDRAWAL_QUOTE_INVALID");
   }
   const platformFee = platformFeeTzs(amount, settings.feeBps);
   const totalDebitTzs = amount + platformFee + providerFeeTzs;
@@ -743,9 +752,16 @@ async function providerWithdrawalQuote({ shopId, amountTzs, phone }) {
 }
 
 async function getWithdrawalQuote({ shopId, amountTzs, phone }) {
-  const quote = await providerWithdrawalQuote({ shopId, amountTzs, phone });
+  const { quoteId, ...quote } = await providerWithdrawalQuote({ shopId, amountTzs, phone });
   const wallet = await prisma.merchantWallet.findUnique({ where: { businessShopId: shopId }, select: { balanceTzs: true } });
-  return { ...quote, availableBalanceTzs: wallet?.balanceTzs || 0, canWithdraw: (wallet?.balanceTzs || 0) >= quote.totalDebitTzs };
+  const availableBalanceTzs = wallet?.balanceTzs || 0;
+  const sufficient = availableBalanceTzs >= quote.totalDebitTzs;
+  return {
+    ...quote,
+    availableBalanceTzs,
+    canWithdraw: sufficient && quoteId !== null,
+    providerUnavailable: sufficient && quoteId === null,
+  };
 }
 
 function sameOptionalText(left, right) {
@@ -900,6 +916,9 @@ async function createWithdrawal({ shopId, userId, amountTzs, phone, requestKey, 
   // The quote is recalculated server-side directly before reserving funds. A
   // browser-provided quote ID is never trusted because provider fees can move.
   const quote = await providerWithdrawalQuote({ shopId, amountTzs: amount, phone: normalizedPhone });
+  if (quote.quoteId === null) {
+    throw failure("This withdrawal is unavailable. Check your balance and preview the fees again.", 409, "WITHDRAWAL_UNAVAILABLE");
+  }
   // The browser's snapshot never controls an amount. It only proves the owner
   // saw the exact provider fee and destination that this server-side quote
   // will execute; a changed quote must be disclosed and confirmed again.

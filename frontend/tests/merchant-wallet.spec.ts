@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("merchant balance shows the full withdrawal deduction before one safe confirmation", async ({ page }) => {
   let withdrawalPayload: Record<string, unknown> | null = null;
+  let previews = 0;
 
   await page.route("**/*api/**", async (route) => {
     const url = route.request().url();
@@ -9,12 +10,14 @@ test("merchant balance shows the full withdrawal deduction before one safe confi
       const payload = route.request().postDataJSON();
       expect(payload.amountTzs).toBe(10_000);
       expect(payload.phone).toBe("0713712057");
+      previews += 1;
       return route.fulfill({ json: {
         quote: {
           amountTzs: 10_000,
           phone: "+255713712057",
           availableBalanceTzs: 20_000,
-          canWithdraw: true,
+          canWithdraw: previews !== 2,
+          providerUnavailable: previews === 2,
           platformFeeTzs: 200,
           providerFeeTzs: 100,
           totalDebitTzs: 10_300,
@@ -75,6 +78,18 @@ test("merchant balance shows the full withdrawal deduction before one safe confi
   await expect(page.getByText("Provider fee", { exact: true })).toBeVisible();
   await expect(page.getByText("Total deducted", { exact: true })).toBeVisible();
   await expect(page.getByText("TZS 10,300", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Recipient: Amina \+255713712057/)).toBeVisible();
+  const confirm = page.getByRole("button", { name: "Confirm withdrawal", exact: true });
+  const consent = page.getByRole("checkbox", { name: /I have checked/ });
+  await consent.check();
+  await page.getByRole("button", { name: "Preview fees", exact: true }).click();
+  await expect(page.getByText(/Withdrawals are temporarily unavailable/)).toBeVisible();
+  await expect(consent).toHaveCount(0);
+  await expect(confirm).toBeDisabled();
+  expect(withdrawalPayload).toBeNull();
+  await page.getByRole("button", { name: "Preview fees", exact: true }).click();
+  await expect(consent).not.toBeChecked();
+  await expect(confirm).toBeDisabled();
   await page.getByRole("checkbox", { name: "I have checked the amount, phone number, and total deduction." }).check();
   await page.getByRole("button", { name: "Confirm withdrawal", exact: true }).click();
 

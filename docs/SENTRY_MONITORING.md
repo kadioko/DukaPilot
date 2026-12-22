@@ -55,20 +55,22 @@ The frontend records a privacy-safe diagnostic breadcrumb for failed API request
 
 Each API diagnostic includes only:
 
-- Request method and endpoint path without its query string.
+- Request ID, method, sanitized endpoint, attempt number, elapsed time and, for timeouts, the phase (headers or body) and how late the browser timer fired.
 - The browser-facing API hostname, expected upstream hostname when using the `/_api` proxy, HTTP status when available, transport type, timeout flag, and failure category.
 - Browser connectivity state, browser language, and application environment.
 - When an HTTP response exists, its content type and Vercel edge request ID for correlation of proxy-generated or malformed responses.
 
 It must never include request or response bodies, authorization headers, cookies, customer details, sales data, payment references, or secrets. For an API incident, compare the Sentry event timestamp with Railway HTTP logs and Vercel deployment logs before treating it as a backend outage.
 
-For slow or failed requests to `GET /api/products`, `GET /api/products/summary`, `GET /api/expenses`, `POST /api/cash-sessions/open`, and `PATCH /api/settings/profile`, the backend logs a timing record only when the request is slow (at least 1.5 seconds), returns a `5xx`, or the client disconnects. Records include the request ID, method, path without query parameters, status, duration, outcome, and safe server-side phase timings. Use the Sentry event's `requestId` to search Railway logs. A matching backend record means the request reached Railway; no matching record suggests it failed earlier in the browser/Vercel/proxy path, but verify the relevant platform logs before concluding.
+Use the event's `api.endpoint` and method, not just the browser page. Search Railway for the same `requestId` and UTC time. The exact route list is in [requestDiagnostics.js](../backend/src/middleware/requestDiagnostics.js). Inventory reads, sales history, POS startup reads, login, stock adjustment, withdrawal quote/execution, cash-session opening and profile updates only log timing when slow (at least 1.5 seconds), returning a `5xx`, or disconnected. A matching timing record proves arrival. No record does **not** prove non-arrival: fast successes are omitted and retention is finite. Check HTTP logs and the Vercel edge request ID too. A large timer lag suggests a suspended or busy browser; it does not measure backend latency.
 
 Cash-session opening is transactionally serialized per shop and idempotent for the browser's persisted request key. This prevents duplicate drawers when a successful open loses its response. It does not eliminate a network or proxy outage; use the request ID and edge ID, when present, to locate the failing layer.
 
 The inventory page treats missing summary data as unavailable rather than zero and provides an explicit retry. Expense and inventory list failures also provide an in-page retry. Product creation uses a persisted idempotency key and an uncertain-save recovery state; do not ask a merchant to start a second product until the original attempt is confirmed or retried with that same key. Profile-name PATCH retries once with the identical value because setting a name is idempotent.
 
-As of 2026-11-04, the frontend Sentry feed had seven unresolved issue groups with recent production network/timeout events on authentication, inventory, settings, and expenses. Keep them unresolved until correlated with platform logs and a deployed fix has been verified. The backend feed had no unresolved issues with events in the preceding 30 days; this does not establish that every backend request succeeded.
+Inventory and POS wait for a successful session before loading. A failed read can be retried on reconnect; changing a search cancels obsolete requests. For a lost stock adjustment response, keep the same product, details and request key. An ordinary product edit must check the saved version before another write. Never replay a withdrawal to investigate an incident.
+
+For intermittent incidents, verify the affected endpoint after deployment for at least seven days and ten normal uses without recurrence. Do not count alert drills or health checks. Related failures in the same trace should be investigated together; a quiet period is not proof of a specific root cause.
 
 ## Test The Backend Alert
 
