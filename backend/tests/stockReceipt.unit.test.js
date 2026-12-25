@@ -17,7 +17,7 @@ function response() {
 function loadController(prismaMock) {
   delete require.cache[controllerPath];
   require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: prismaMock };
-  require.cache[shopAccessPath] = { id: shopAccessPath, filename: shopAccessPath, loaded: true, exports: { getShopIdForUser: async () => "shop-1" } };
+  require.cache[shopAccessPath] = { id: shopAccessPath, filename: shopAccessPath, loaded: true, exports: { getShopIdForUser: async () => "shop-1", getBillingShopIdForUser: async () => "business-1" } };
   require.cache[cashSessionPath] = { id: cashSessionPath, filename: cashSessionPath, loaded: true, exports: { findOpenCashSession: async () => null } };
   require.cache[supplierAccessPath] = { id: supplierAccessPath, filename: supplierAccessPath, loaded: true, exports: { findVisibleSupplier: async () => null } };
   require.cache[cachePath] = { id: cachePath, filename: cachePath, loaded: true, exports: { invalidateDashboardHistory: async () => {} } };
@@ -33,6 +33,60 @@ test("zero-cost goods allocate transport by quantity without losing whole TZS", 
 
   assert.deepEqual(items.map((item) => item.allocatedAdditionalCost), [67, 34]);
   assert.equal(items.reduce((total, item) => total + item.landedTotalCost, 0), 101);
+});
+
+test("USD receiving freezes the confirmed rate and original cost, and retains each intake batch without duplicate stock", async () => {
+  let enabled = false;
+  let saved;
+  let line;
+  let stockWrites = 0;
+  const tx = {
+    $queryRaw: async () => [],
+    shop: { findUnique: async ({ where }) => {
+      assert.equal(where.id, "business-1");
+      return { allowUsdPurchaseCosts: enabled };
+    } },
+    stockReceipt: {
+      findFirst: async () => saved && { ...saved, items: [line] },
+      create: async ({ data }) => (saved = { id: "receipt-1", ...data }),
+      findUnique: async () => ({ ...saved, items: [line] }),
+    },
+    product: { findMany: async () => [{ id: "product-1" }], update: async () => { stockWrites++; } },
+    stockReceiptItem: { create: async ({ data }) => { line = data; } },
+    stockMovement: { create: async () => {} },
+  };
+  const { receive } = loadController({ $transaction: (callback) => callback(tx) });
+  const body = {
+    requestKey: crypto.randomUUID(), receivedAt: "2026-01-08", paymentMethod: "BANK", transportCost: 4,
+    purchaseFx: { purchaseDate: "2026-01-07", rateDate: "2026-01-06", rate: "2500.5000", confirmEarlierRate: true },
+    items: [{ productId: "product-1", quantity: 3, usdUnitCostCents: 50, receivedBatches: [
+      { quantity: 1, expiryDate: "2026-02-01", code: " A " }, { quantity: 2, expiryDate: "2026-03-01" },
+    ] }],
+  };
+  const run = (input = body, res = response()) => receive({ user: { userId: "owner-1" }, body: input }, res, (error) => { throw error; });
+  await assert.rejects(run(), { status: 403 });
+  enabled = true;
+  await assert.rejects(run({ ...body, purchaseFx: { ...body.purchaseFx, confirmEarlierRate: false } }), { status: 400 });
+  await assert.rejects(run({ ...body, items: [{ ...body.items[0], quantity: 4 }] }), { status: 400 });
+  const res = response();
+  await run(body, res);
+  assert.equal(res.statusCode, 201);
+  assert.equal(saved.purchaseFx.source, "BOT_MEAN_MANUAL");
+  assert.equal(saved.purchaseFx.rateDate, "2026-01-06");
+  assert.equal(saved.usdProductCostCents, 150);
+  assert.equal(saved.totalProductCost, 3751);
+  assert.equal(saved.totalLandedCost, 3755);
+  assert.equal(saved.paidAtReceipt, 3755);
+  assert.equal(line.usdUnitCostCents, 50);
+  assert.deepEqual(line.receivedBatches, [
+    { quantity: 1, expiryDate: "2026-02-01", code: "A" }, { quantity: 2, expiryDate: "2026-03-01", code: null },
+  ]);
+  enabled = false;
+  const retry = response();
+  await run(body, retry);
+  assert.equal(retry.statusCode, 200);
+  await assert.rejects(run({ ...body, purchaseFx: { ...body.purchaseFx, rate: "2501" } }), { status: 409 });
+  assert.equal(stockWrites, 1);
 });
 
 test("saved receipts expose net returned quantities while keeping return history separate", async () => {

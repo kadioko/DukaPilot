@@ -49,8 +49,8 @@ const getSettings = asyncHandler(async (req, res) => {
     });
     if (!staff) return res.status(404).json({ error: "Staff member not found" });
     const businessShopId = await getBillingShopIdForUser(req.user);
-    const business = await prisma.shop.findUnique({ where: { id: businessShopId }, select: { allowVariableSalePrices: true } });
-    return res.json({ settings: { ...staff, isStaff: true, externalAi: { available: false, enabled: false, canManage: false, consentAt: null, dailyLimit: cloudflareAi.SHOP_DAILY_LIMIT }, shop: { ...staff.shop, allowVariableSalePrices: business?.allowVariableSalePrices === true } } });
+    const business = await prisma.shop.findUnique({ where: { id: businessShopId }, select: { allowVariableSalePrices: true, allowUsdPurchaseCosts: true } });
+    return res.json({ settings: { ...staff, isStaff: true, externalAi: { available: false, enabled: false, canManage: false, consentAt: null, dailyLimit: cloudflareAi.SHOP_DAILY_LIMIT }, shop: { ...staff.shop, allowVariableSalePrices: business?.allowVariableSalePrices === true, allowUsdPurchaseCosts: business?.allowUsdPurchaseCosts === true } } });
   }
   const user = await prisma.user.findUnique({
     where: { id: req.user.userId },
@@ -71,8 +71,9 @@ const getSettings = asyncHandler(async (req, res) => {
   }
   if (user.shop) {
     const businessShopId = await getBillingShopIdForUser(req.user);
-    const business = await prisma.shop.findUnique({ where: { id: businessShopId }, select: { allowVariableSalePrices: true } });
+    const business = await prisma.shop.findUnique({ where: { id: businessShopId }, select: { allowVariableSalePrices: true, allowUsdPurchaseCosts: true } });
     user.shop.allowVariableSalePrices = business?.allowVariableSalePrices === true;
+    user.shop.allowUsdPurchaseCosts = business?.allowUsdPurchaseCosts === true;
   }
   user.externalAi = await externalAiSettings(req.user);
   res.json({ settings: user });
@@ -160,6 +161,17 @@ const updateSalePricing = asyncHandler(async (req, res) => {
   res.json({ allowVariableSalePrices: shop.allowVariableSalePrices });
 });
 
+const updateUsdPurchaseCosts = asyncHandler(async (req, res) => {
+  if (req.user.staffId || req.user.role !== "MERCHANT") return res.status(403).json({ error: "Only the business owner can change purchase currency settings." });
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") return res.status(400).json({ error: "Choose whether USD purchase costs are allowed." });
+  const id = await getBillingShopIdForUser(req.user);
+  const updated = await prisma.shop.updateMany({ where: { id, userId: req.user.userId, parentShopId: null }, data: { allowUsdPurchaseCosts: enabled } });
+  if (!updated.count) return res.status(403).json({ error: "Only the primary business owner can change purchase currency settings." });
+  req.audit = { action: "settings.usd_purchase_costs.update", resourceType: "shop", resourceId: id, metadata: { enabled } };
+  res.json({ allowUsdPurchaseCosts: enabled });
+});
+
 const updateProductNameCase = asyncHandler(async (req, res) => {
   if (req.user.staffId || req.user.role !== "MERCHANT") return res.status(403).json({ error: "Only the business owner can change product name display" });
   const productNameCase = req.body?.productNameCase;
@@ -227,4 +239,4 @@ const updateProfile = asyncHandler(async (req, res) => {
   res.json({ message: "Profile updated", name });
 });
 
-module.exports = { getSettings, updateShop, updateMenuPreferences, updateSalePricing, updateProductNameCase, updateExternalAiConsent, updateLanguage, changePin, updateProfile };
+module.exports = { getSettings, updateShop, updateMenuPreferences, updateSalePricing, updateUsdPurchaseCosts, updateProductNameCase, updateExternalAiConsent, updateLanguage, changePin, updateProfile };

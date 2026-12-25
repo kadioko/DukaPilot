@@ -26,6 +26,7 @@ test("purchase report applies receipt-payment corrections to filters, totals, hi
   let receiptQuery;
   const receipt = {
     id: "receipt-1",
+    receivedBy: "staff-a",
     receivedAt: new Date("2026-10-05T21:00:00.000Z"),
     totalLandedCost: 64000,
     paidAtReceipt: 10000,
@@ -40,9 +41,13 @@ test("purchase report applies receipt-payment corrections to filters, totals, hi
   require.cache[prismaPath] = {
     id: prismaPath, filename: prismaPath, loaded: true,
     exports: {
+      staffMember: { findMany: async ({ where }) => {
+        assert.deepEqual(where, { shopId: "shop-a" });
+        return [{ id: "staff-a", name: "Rehema" }];
+      } },
       $queryRawUnsafe: async (query, ...params) => {
         rawCalls.push({ query, params });
-        if (query.includes('AS "estimatedReceiptCount"')) return [{ receiptCount: 1, productCost: 60000n, transportCost: 3000n, otherCost: 1000n, landedCost: 64000n, paidAtReceipt: 18000n, estimatedReceiptCount: 1 }];
+        if (query.includes('AS "estimatedReceiptCount"')) return [{ receiptCount: 1, productCost: 60000n, transportCost: 3000n, otherCost: 1000n, landedCost: 64000n, paidAtReceipt: 18000n, estimatedReceiptCount: 1, usdProductCostCents: 2400n, usdReceiptCount: 1 }];
         if (query.includes('AS "paymentMethod"')) return [{ paymentMethod: "MPESA", receiptCount: 1, paidAtReceipt: 18000n }];
         if (query.includes("LIMIT 500")) return [{ id: "__unassigned__", name: "No supplier", receiptCount: 1 }];
         if (query.includes('GROUP BY sr."supplierId"')) return [{ id: "__unassigned__", name: "No supplier", receiptCount: 1, amount: 64000n }];
@@ -59,7 +64,7 @@ test("purchase report applies receipt-payment corrections to filters, totals, hi
   const res = response();
 
   await controller.report({
-    user: { resolvedShopId: "shop-a" },
+    user: { resolvedShopId: "shop-a", userId: "owner-a" },
     query: { period: "custom", from: "2026-10-01", to: "2026-10-06", supplierId: "__unassigned__", paymentMethod: "MPESA", search: "feed", page: "1", pageSize: "25" },
   }, res);
 
@@ -68,8 +73,12 @@ test("purchase report applies receipt-payment corrections to filters, totals, hi
   assert.equal(res.payload.summary.paidAtReceipt, 18000);
   assert.deepEqual(res.payload.paymentBreakdown[0], { paymentMethod: "MPESA", receiptCount: 1, paidAtReceipt: 18000 });
   assert.equal(res.payload.summary.estimatedReceiptCount, 1);
+  assert.equal(res.payload.summary.usdProductCostCents, 2400);
+  assert.equal(res.payload.summary.usdReceiptCount, 1);
   assert.equal(res.payload.suppliers[0].id, "__unassigned__");
   assert.equal(res.payload.receipts[0].supplier, null);
+  assert.deepEqual(res.payload.receipts[0].recorder, { id: "staff-a", name: "Rehema" });
+  assert.equal(res.payload.receipts[0].receivedBy, undefined);
   assert.equal(res.payload.receipts[0].paidAtReceipt, 18000);
   assert.equal(res.payload.receipts[0].paymentMethod, "MPESA");
   assert.deepEqual(receiptQuery.include.paymentCorrections.select, {
@@ -95,4 +104,18 @@ test("purchase report applies receipt-payment corrections to filters, totals, hi
   const pageQuery = rawCalls.find(({ query }) => query.includes("SELECT sr.id"));
   assert.match(pageQuery.query, /LIMIT \$6 OFFSET \$7/);
   assert.deepEqual(pageQuery.params.slice(-2), [25, 0]);
+
+  const exportRes = response();
+  await controller.report({ user: { resolvedShopId: "shop-a", userId: "owner-a" }, query: { period: "all", recorderId: "staff-a", export: "1" } }, exportRes);
+  assert.equal(exportRes.payload.receipts[0].recorder.name, "Rehema");
+  assert.equal(receiptQuery.select.receivedBy, true);
+  assert.equal(receiptQuery.select.purchaseFx, true);
+  assert.equal(receiptQuery.select.usdProductCostCents, true);
+  for (const { query, params } of rawCalls.slice(7).filter(({ query }) => !query.includes("LIMIT 500"))) {
+    assert.match(query, /sr\."receivedBy" = \$3/);
+    assert.equal(params[2], "staff-a");
+  }
+  const staffRes = response();
+  await controller.report({ user: { resolvedShopId: "shop-a", staffId: "staff-a" }, query: { recorderId: "staff-a" } }, staffRes);
+  assert.equal(staffRes.statusCode, 403);
 });

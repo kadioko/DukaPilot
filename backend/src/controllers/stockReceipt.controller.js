@@ -1,6 +1,7 @@
 const prisma = require("../lib/prisma");
 const crypto = require("crypto");
-const { getShopIdForUser } = require("../lib/shopAccess");
+const { getShopIdForUser, getBillingShopIdForUser } = require("../lib/shopAccess");
+const { normalizePurchaseFx, convertUsdLine, normalizeReceivedBatches, MAX_MONEY } = require("../lib/purchaseIntake");
 const { findOpenCashSession } = require("../lib/cashSession");
 const { findVisibleSupplier } = require("../lib/supplierAccess");
 const { invalidateDashboardHistory } = require("../services/dashboard-cache.service");
@@ -19,13 +20,13 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function distributeLandedCost(items, transportCost, otherCost) {
+function distributeLandedCost(items, transportCost, otherCost, getProductCost = (item) => item.quantity * item.unitCost) {
   const additionalCost = transportCost + otherCost;
-  const productTotal = items.reduce((sum, item) => sum + item.quantity * item.unitCost, 0);
+  const productTotal = items.reduce((sum, item) => sum + getProductCost(item), 0);
   const allocationWeightTotal = productTotal || items.reduce((sum, item) => sum + item.quantity, 0);
   let allocated = 0;
   return items.map((item, index) => {
-    const productCost = item.quantity * item.unitCost;
+    const productCost = getProductCost(item);
     const allocationWeight = productTotal ? productCost : item.quantity;
     const allocatedAdditionalCost = index === items.length - 1
       ? additionalCost - allocated
@@ -137,7 +138,8 @@ const receive = asyncHandler(async (req, res) => {
   const requestKey = String(req.body.requestKey || "").trim() || crypto.randomUUID();
   const allocationMode = String(req.body.allocationMode || "DIRECT").toUpperCase();
   const estimatedTotalMode = allocationMode === "TOTAL_ESTIMATE";
-  const items = normalizeItems(req.body.items, !estimatedTotalMode);
+  const hasFx = req.body.purchaseFx != null;
+  const items = normalizeItems(req.body.items, !estimatedTotalMode && !hasFx);
   const totalGroceryBill = Number(req.body.totalGroceryBill || 0);
   const supplierId = String(req.body.supplierId || "").trim() || null;
   const sourceOrderId = String(req.body.sourceOrderId || "").trim() || null;
@@ -168,6 +170,24 @@ const receive = asyncHandler(async (req, res) => {
   if (!receivedAt) return res.status(400).json({ error: "Received date is invalid" });
   if (!/^[a-f0-9-]{16,80}$/i.test(requestKey)) return res.status(400).json({ error: "A valid receipt retry key is required" });
 
+  if (hasFx && estimatedTotalMode) return res.status(400).json({ error: "USD receipts require a unit cost for each item." });
+  const purchaseFx = hasFx ? normalizePurchaseFx(req.body.purchaseFx, receivedAt) : null;
+  const batchByProduct = new Map();
+  const usdByProduct = new Map();
+  let usdProductCostCents = 0;
+  for (const [index, item] of items.entries()) {
+    const raw = req.body.items[index];
+    if (item.quantity > MAX_MONEY) return res.status(400).json({ error: "Received quantity exceeds the supported range." });
+    const batches = normalizeReceivedBatches(raw.receivedBatches, item.quantity);
+    if (batches) batchByProduct.set(item.productId, batches);
+    if (purchaseFx) {
+      const converted = convertUsdLine(raw.usdUnitCostCents, item.quantity, purchaseFx.rate);
+      usdByProduct.set(item.productId, { ...converted, usdUnitCostCents: raw.usdUnitCostCents });
+      usdProductCostCents += converted.cents;
+      item.unitCost = Math.round(converted.tzs / item.quantity);
+    }
+  }
+  if (usdProductCostCents > MAX_MONEY) return res.status(400).json({ error: "USD purchase total exceeds the supported range." });
   const hashItems = [...(items || [])].sort((a, b) => a.productId.localeCompare(b.productId));
   const suppliedReceivedAt = req.body.receivedAt !== undefined && req.body.receivedAt !== null && req.body.receivedAt !== "";
   function fingerprint(date, legacy = false) {
@@ -176,6 +196,8 @@ const receive = asyncHandler(async (req, res) => {
       supplierId, sourceOrderId, invoiceNumber, note, transportCost, otherCost,
       paymentMethod, ...(!legacy ? { paidAtReceipt: requestedPaidAtReceipt, paymentReference } : {}),
       receivedAt: date, items: hashItems, ...(due ? { paymentDueDate: due } : {}),
+      ...(purchaseFx ? { purchaseFx, usd: hashItems.map(({ productId }) => usdByProduct.get(productId).usdUnitCostCents) } : {}),
+      ...(batchByProduct.size ? { batches: hashItems.map(({ productId }) => batchByProduct.get(productId) || null) } : {}),
     })).digest("hex");
   }
   // A server-generated timestamp must not change the retry fingerprint. Older
@@ -206,6 +228,12 @@ const receive = asyncHandler(async (req, res) => {
       if (!matchesRequest(replay)) throw Object.assign(new Error("This receipt retry key was already used for different details"), { status: 409 });
       reused = true;
       return replay;
+    }
+    if (purchaseFx) {
+      const businessId = await getBillingShopIdForUser(req.user);
+      await tx.$queryRaw`SELECT id FROM shops WHERE id = ${businessId} FOR SHARE`;
+      const business = await tx.shop.findUnique({ where: { id: businessId }, select: { allowUsdPurchaseCosts: true } });
+      if (!business?.allowUsdPurchaseCosts) throw Object.assign(new Error("The owner must enable USD purchase costs in Settings."), { status: 403 });
     }
 
     if (req.user.staffId && !sourceOrderId) {
@@ -242,9 +270,10 @@ const receive = asyncHandler(async (req, res) => {
     if (products.length !== items.length) throw Object.assign(new Error("One or more products do not belong to this shop"), { status: 400 });
     const allocatedItems = estimatedTotalMode
       ? allocateEstimatedGroceryCost(items, totalGroceryBill, transportCost, otherCost, new Map(products.map((product) => [product.id, product])))
-      : distributeLandedCost(items, transportCost, otherCost);
+      : distributeLandedCost(items, transportCost, otherCost, purchaseFx ? (item) => usdByProduct.get(item.productId).tzs : undefined);
     const totalProductCost = allocatedItems.reduce((sum, item) => sum + item.productCost, 0);
     const totalLandedCost = totalProductCost + transportCost + otherCost;
+    if (!Number.isSafeInteger(totalLandedCost) || totalLandedCost > MAX_MONEY) throw Object.assign(new Error("Receipt costs exceed the supported whole-TZS range."), { status: 400 });
     const paidAtReceipt = requestedPaidAtReceipt === null ? totalLandedCost : requestedPaidAtReceipt;
     if (!Number.isInteger(paidAtReceipt) || paidAtReceipt < 0 || paidAtReceipt > totalLandedCost) throw Object.assign(new Error("Amount paid now must be a whole TZS amount between 0 and the receipt total"), { status: 400 });
     if (paymentMethod === "CREDIT" && paidAtReceipt > 0) throw Object.assign(new Error("Choose a payment method for the amount paid now, or set it to 0 for supplier credit"), { status: 400 });
@@ -270,6 +299,7 @@ const receive = asyncHandler(async (req, res) => {
         otherCost,
         totalProductCost,
         totalLandedCost,
+        ...(purchaseFx ? { purchaseFx, usdProductCostCents } : {}),
         allocationMode,
         estimatedAllocation: estimatedTotalMode,
         note,
@@ -282,7 +312,9 @@ const receive = asyncHandler(async (req, res) => {
 
     for (const item of allocatedItems) {
       await tx.stockReceiptItem.create({
-        data: { ...item, stockReceiptId: created.id, productId: item.productId },
+        data: { ...item, stockReceiptId: created.id, productId: item.productId,
+          ...(purchaseFx ? { usdUnitCostCents: usdByProduct.get(item.productId).usdUnitCostCents } : {}),
+          ...(batchByProduct.has(item.productId) ? { receivedBatches: batchByProduct.get(item.productId) } : {}) },
       });
       await tx.product.update({ where: { id: item.productId }, data: { currentStock: { increment: item.quantity }, buyingPrice: item.landedUnitCost } });
       await tx.stockMovement.create({

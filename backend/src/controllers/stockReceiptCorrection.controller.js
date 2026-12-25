@@ -79,6 +79,9 @@ async function correct(req, res, next) {
           const quantities = new Map(items.map((item) => [item.id, item.quantity]));
           if (quantities.size !== receipt.items.length || receipt.items.some((item) => !quantities.has(item.id))) throw fail("Send every original receipt item once. Refresh the receipt and try again.", 400);
           const quantityChanged = receipt.items.some((item) => quantities.get(item.id) !== item.quantity);
+          if (quantityChanged && (receipt.purchaseFx || receipt.items.some((item) => item.receivedBatches))) {
+            throw fail("Receipts with batch details or USD costs require a reviewed quantity correction. Contact support.");
+          }
           const linkedOrder = receipt.sourceOrderId ? await tx.order.findFirst({ where: { id: receipt.sourceOrderId, shopId }, select: { status: true } }) : null;
           if (receipt.sourceOrderId && !linkedOrder) throw fail("Linked supplier order not found.");
           if (linkedOrder?.status === "CANCELLED" && receipt.items.some((item) => quantities.get(item.id) > item.quantity)) throw fail("A cancelled order cannot receive additional stock. Create a new receipt without this order.");

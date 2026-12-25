@@ -8,18 +8,24 @@ import { useLang } from "@/lib/i18n";
 import { CurrencyInput } from "@/components/ui/CurrencyInput";
 import { useToast } from "@/components/ui/Toast";
 import { ArrowLeft, Download, RefreshCw, Search } from "lucide-react";
+import { formatUsdCents, PurchaseFxDetails, ReceivedBatchDetails, type PurchaseFx, type RecordedBatch } from "@/components/ui/ReceiptCostDetails";
 
 type Period = "today" | "week" | "month" | "quarter" | "year" | "all" | "custom";
+type Recorder = { id: string; name: string; owner?: boolean };
+function recorderLabel(recorder: Recorder | null | undefined, sw: boolean) {
+  return recorder?.owner ? (sw ? "Mmiliki" : "Owner") : recorder?.name || (sw ? "Hajatambulika" : "Unknown");
+}
 type PurchaseReport = {
+  recorders?: Recorder[];
   period: Period;
   from: string | null;
   to: string | null;
-  summary: { receiptCount: number; productCost: number; transportCost: number; otherCost: number; landedCost: number; paidAtReceipt: number; estimatedReceiptCount: number };
+  summary: { receiptCount: number; productCost: number; transportCost: number; otherCost: number; landedCost: number; paidAtReceipt: number; usdReceiptCount?: number; usdProductCostCents?: number; estimatedReceiptCount: number };
   paymentBreakdown: Array<{ paymentMethod: string; receiptCount: number; paidAtReceipt: number }>;
   suppliers: Array<{ id: string; name: string; receiptCount: number; amount: number }>;
   supplierOptions: Array<{ id: string; name: string; receiptCount: number }>;
   products: Array<{ id: string; name: string; unit: string; quantity: number; productCost: number; allocatedAdditionalCost: number; landedCost: number }>;
-  receipts: Array<{ id: string; receivedAt: string; invoiceNumber: string | null; paymentMethod: string; paidAtReceipt: number; totalProductCost: number; transportCost: number; otherCost: number; totalLandedCost: number; estimatedAllocation: boolean; supplier?: { id: string; name: string } | null; paymentCorrections?: Array<{ id: string; previousCorrectionId?: string | null; previousAmount: number; correctedAmount: number; previousMethod: string; correctedMethod: string; note: string; createdAt: string }>; items?: Array<{ id: string; quantity: number; landedUnitCost: number; product: { id: string; name: string; unit: string } }> }>;
+  receipts: Array<{ id: string; purchaseFx?: PurchaseFx | null; usdProductCostCents?: number | null; recorder?: Recorder | null; receivedAt: string; invoiceNumber: string | null; paymentMethod: string; paidAtReceipt: number; totalProductCost: number; transportCost: number; otherCost: number; totalLandedCost: number; estimatedAllocation: boolean; supplier?: { id: string; name: string } | null; paymentCorrections?: Array<{ id: string; previousCorrectionId?: string | null; previousAmount: number; correctedAmount: number; previousMethod: string; correctedMethod: string; note: string; createdAt: string }>; items?: Array<{ id: string; quantity: number; landedUnitCost: number; usdUnitCostCents?: number | null; receivedBatches?: RecordedBatch[] | null; product: { id: string; name: string; unit: string } }> }>;
   pagination: { page: number; pageSize: number; total: number; totalPages: number } | null;
 };
 
@@ -37,7 +43,9 @@ function dateLabel(value: string, sw: boolean) {
 }
 
 function csvCell(value: unknown) {
-  return `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const cell = String(value ?? "");
+  const safe = typeof value === "string" && /^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? `'${cell}` : cell;
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 function paymentLabel(method: string, sw: boolean) {
@@ -66,6 +74,11 @@ export default function PurchasesAnalyticsPage() {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [supplierId, setSupplierId] = useState("");
+  const [recorderId, setRecorderId] = useState("");
+  const [showUsd, setShowUsd] = useState(false);
+  useEffect(() => {
+    try { setShowUsd(window.localStorage.getItem("dukapilot:purchases-currency") === "USD"); } catch { /* storage unavailable */ }
+  }, []);
   const [paymentMethod, setPaymentMethod] = useState("");
   const [page, setPage] = useState(1);
   const [report, setReport] = useState<PurchaseReport | null>(null);
@@ -73,6 +86,7 @@ export default function PurchasesAnalyticsPage() {
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const reportRequest = useRef(0);
 
   useEffect(() => {
     getCurrentSession<{ user: { staff?: { permissions?: { canManageStock?: boolean } } } }>()
@@ -103,21 +117,23 @@ export default function PurchasesAnalyticsPage() {
     if (period === "custom") { query.set("from", from); query.set("to", to); }
     if (search) query.set("search", search);
     if (supplierId) query.set("supplierId", supplierId);
+    if (recorderId) query.set("recorderId", recorderId);
     if (paymentMethod) query.set("paymentMethod", paymentMethod);
     return query;
-  }, [period, page, from, to, search, supplierId, paymentMethod]);
+  }, [period, page, from, to, search, supplierId, recorderId, paymentMethod]);
 
   const loadReport = useCallback(async () => {
     if (!routeReady) return;
+    const request = ++reportRequest.current;
     setLoading(true);
     setError("");
     try {
       const result = await api.get<PurchaseReport>(`/dashboard/purchases?${params}`, lang);
-      setReport(result);
+      if (request === reportRequest.current) setReport(result);
     } catch (value) {
-      setError(value instanceof Error ? value.message : (sw ? "Imeshindikana kupakia manunuzi." : "Could not load purchases."));
+      if (request === reportRequest.current) setError(value instanceof Error ? value.message : (sw ? "Imeshindikana kupakia manunuzi." : "Could not load purchases."));
     } finally {
-      setLoading(false);
+      if (request === reportRequest.current) setLoading(false);
     }
   }, [params, lang, sw, routeReady]);
 
@@ -143,6 +159,7 @@ export default function PurchasesAnalyticsPage() {
         ["Supplier filter", supplierFilterLabel],
         ["Payment method filter", paymentMethod || (sw ? "Zote" : "All")],
         ["Search", search || (sw ? "Hakuna" : "None")],
+        ...(result.recorders ? [["Recorded by filter", recorderId ? recorderLabel(result.recorders.find((person) => person.id === recorderId), sw) : (sw ? "Wote" : "All")]] : []),
         ["Total landed purchases TZS", result.summary.landedCost],
         ["Paid at receipt TZS", result.summary.paidAtReceipt],
         ["Product cost TZS", result.summary.productCost],
@@ -150,8 +167,8 @@ export default function PurchasesAnalyticsPage() {
         ["Receipt count", result.summary.receiptCount],
         ["Note", "Paid at receipt is not later settlement cash. Review later allocated payments in Supplier Balances. Stock purchases are inventory costs, not operating expenses; costs flow to COGS when stock is sold."],
         [],
-        ["Received at", "Supplier", "Invoice", "Receipt payment method", "Paid at receipt TZS", "Product cost TZS", "Transport TZS", "Other costs TZS", "Landed purchase TZS", "Estimated allocation"],
-        ...result.receipts.map((receipt) => [receipt.receivedAt, receipt.supplier?.name || (sw ? "Bila msambazaji" : "No supplier"), receipt.invoiceNumber || "", paymentLabel(receipt.paymentMethod, false), receipt.paidAtReceipt, receipt.totalProductCost, receipt.transportCost, receipt.otherCost, receipt.totalLandedCost, receipt.estimatedAllocation ? "Yes" : "No"]),
+        ["Received at", "Supplier", "Invoice", "Receipt payment method", "Paid at receipt TZS", "Product cost TZS", "Transport TZS", "Other costs TZS", "Landed purchase TZS", "Estimated allocation", "Original product cost USD", "Purchase date", "BoT mean TZS/USD (entered)", "BoT rate date", ...(result.recorders ? ["Recorded by"] : [])],
+        ...result.receipts.map((receipt) => [receipt.receivedAt, receipt.supplier?.name || (sw ? "Bila msambazaji" : "No supplier"), receipt.invoiceNumber || "", paymentLabel(receipt.paymentMethod, false), receipt.paidAtReceipt, receipt.totalProductCost, receipt.transportCost, receipt.otherCost, receipt.totalLandedCost, receipt.estimatedAllocation ? "Yes" : "No", receipt.usdProductCostCents == null ? "" : (receipt.usdProductCostCents / 100).toFixed(2), receipt.purchaseFx?.purchaseDate, receipt.purchaseFx?.rate, receipt.purchaseFx?.rateDate, ...(result.recorders ? [recorderLabel(receipt.recorder, sw)] : [])]),
       ];
       const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
       const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" }));
@@ -216,6 +233,13 @@ export default function PurchasesAnalyticsPage() {
         <label><span className="sr-only">{sw ? "Msambazaji" : "Supplier"}</span><select aria-label={sw ? "Msambazaji" : "Supplier"} value={supplierId} onChange={(event) => { setSupplierId(event.target.value); setPage(1); }} className="min-h-10 w-full border border-gray-300 bg-white px-3 text-sm"><option value="">{sw ? "Wasambazaji wote" : "All suppliers"}</option>{report?.supplierOptions.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.id === "__unassigned__" ? (sw ? "Bila msambazaji" : "No supplier") : supplier.name}</option>)}</select></label>
         <label><span className="sr-only">{sw ? "Njia iliyorekodiwa wakati wa kupokea" : "Payment method recorded at receipt"}</span><select aria-label={sw ? "Njia iliyorekodiwa wakati wa kupokea" : "Payment method recorded at receipt"} value={paymentMethod} onChange={(event) => { setPaymentMethod(event.target.value); setPage(1); }} className="min-h-10 w-full border border-gray-300 bg-white px-3 text-sm"><option value="">{sw ? "Njia zote" : "All receipt methods"}</option>{[["CASH", "Cash", "Taslimu"], ["MPESA", "M-Pesa", "M-Pesa"], ["TIGOPESA", "Mix by Yas", "Mix by Yas"], ["AIRTEL_MONEY", "Airtel Money", "Airtel Money"], ["HALOPESA", "HaloPesa", "HaloPesa"], ["BANK", "Bank", "Benki"], ["CREDIT", "Supplier credit", "Deni la msambazaji"]].map(([value, en, swLabel]) => <option key={value} value={value}>{sw ? swLabel : en}</option>)}</select></label>
       </div>
+      {report?.recorders && <label className="grid gap-1 text-sm font-medium text-gray-700">
+        {sw ? "Aliyerekodi risiti" : "Receipt recorded by"}
+        <select value={recorderId} onChange={(event) => { setRecorderId(event.target.value); setPage(1); }} className="min-h-10 w-full border border-gray-300 bg-white px-3 sm:max-w-xs">
+          <option value="">{sw ? "Wote" : "Everyone"}</option>
+          {report.recorders.map((person) => <option key={person.id} value={person.id}>{recorderLabel(person, sw)}</option>)}
+        </select>
+      </label>}
       <p className="text-xs text-gray-500">{period === "all" ? (sw ? "Kipindi: tangu manunuzi ya kwanza yaliyorekodiwa." : "Period: all recorded purchase history.") : period === "custom" ? `${sw ? "Kipindi" : "Period"}: ${from} – ${to} · Africa/Dar_es_Salaam` : `${sw ? "Kipindi" : "Period"}: ${sw ? periodOptions.find(([key]) => key === period)?.[2] : periodOptions.find(([key]) => key === period)?.[1]} · Africa/Dar_es_Salaam`}</p>
     </section>
 
@@ -233,7 +257,16 @@ export default function PurchasesAnalyticsPage() {
 
       <section><h2 className="mb-2 text-sm font-semibold text-gray-900">{sw ? "Bidhaa zilizonunuliwa" : "Purchased products"}</h2><div className="overflow-x-auto border-y border-gray-200"><table className="w-full min-w-[650px] text-left text-sm"><thead className="bg-gray-50 text-xs text-gray-500"><tr><th className="px-3 py-2">{sw ? "Bidhaa" : "Product"}</th><th className="px-3 py-2">{sw ? "Kiasi" : "Quantity"}</th><th className="px-3 py-2 text-right">{sw ? "Bidhaa" : "Items"}</th><th className="px-3 py-2 text-right">{sw ? "Gharama zilizogawiwa" : "Allocated costs"}</th><th className="px-3 py-2 text-right">{sw ? "Jumla ya landed cost" : "Landed total"}</th></tr></thead><tbody>{report?.products.map((product) => <tr key={product.id} className="border-t border-gray-100"><td className="px-3 py-2 font-medium"><span className="product-name">{product.name}</span></td><td className="px-3 py-2">{product.quantity} {product.unit}</td><td className="whitespace-nowrap px-3 py-2 text-right">{formatTZS(product.productCost)}</td><td className="whitespace-nowrap px-3 py-2 text-right">{formatTZS(product.allocatedAdditionalCost)}</td><td className="whitespace-nowrap px-3 py-2 text-right font-semibold">{formatTZS(product.landedCost)}</td></tr>)}{!report?.products.length && <tr><td colSpan={5} className="px-3 py-8 text-center text-sm text-gray-500">{sw ? "Hakuna bidhaa zilizopokelewa." : "No received products in this period."}</td></tr>}</tbody></table></div></section>
 
-      <section><div className="mb-2 flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-sm font-semibold text-gray-900">{sw ? "Historia ya risiti" : "Receipt history"}</h2><p className="mt-1 text-xs text-gray-500">{report?.pagination ? `${report.pagination.total} ${sw ? "risiti" : "receipts"}` : ""}</p></div>{loading && <span className="text-xs text-gray-500">{sw ? "Inasasisha…" : "Updating…"}</span>}</div><div className="space-y-2">{visibleReceipts.map((receipt) => <details key={receipt.id} className="border border-gray-200 bg-white"><summary className="flex min-h-14 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-3"><span className="min-w-0"><strong className="block truncate text-sm text-gray-950">{receipt.supplier?.name || (sw ? "Bila msambazaji" : "No supplier")}</strong><span className="block text-xs text-gray-500">{dateLabel(receipt.receivedAt, sw)}{receipt.invoiceNumber ? ` · ${receipt.invoiceNumber}` : ""} · {paymentLabel(receipt.paymentMethod, sw)} · {sw ? "imelipwa wakati wa kupokea" : "paid at receipt"}: {formatTZS(receipt.paidAtReceipt)}</span></span><span className="flex items-center gap-2"><strong className="text-sm text-brand-800">{formatTZS(receipt.totalLandedCost)}</strong>{receipt.estimatedAllocation && <span className="text-[10px] font-semibold text-amber-800">{sw ? "MAKADIRIO" : "EST."}</span>}</span></summary><div className="border-t border-gray-100 px-3 py-2"><div className="divide-y divide-gray-100">{receipt.items?.map((item) => <div key={item.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span><span className="product-name">{item.product.name}</span> · {item.quantity} {item.product.unit}</span><span>{formatTZS(item.landedUnitCost)} / {item.product.unit}</span></div>)}</div><div className="mt-2 grid grid-cols-2 gap-2 border-t border-gray-100 pt-2 text-xs text-gray-600 sm:grid-cols-5"><span>{sw ? "Bidhaa" : "Products"}: {formatTZS(receipt.totalProductCost)}</span><span>{sw ? "Usafiri" : "Transport"}: {formatTZS(receipt.transportCost)}</span><span>{sw ? "Nyingine" : "Other"}: {formatTZS(receipt.otherCost)}</span><span>{sw ? "Imelipwa sasa" : "Paid at receipt"}: {formatTZS(receipt.paidAtReceipt)}</span><span>{sw ? "Jumla" : "Landed total"}: {formatTZS(receipt.totalLandedCost)}</span></div>{receipt.paymentCorrections?.length ? <div className="mt-2 space-y-1 border-t border-gray-100 pt-2 text-xs text-gray-600">{receipt.paymentCorrections.map((item) => <p key={item.id}>{sw ? "Marekebisho" : "Correction"}: {paymentLabel(item.previousMethod, sw)} {formatTZS(item.previousAmount)} → {paymentLabel(item.correctedMethod, sw)} {formatTZS(item.correctedAmount)} · {item.note}</p>)}</div> : null}{canCorrectReceiptPayment && <button type="button" onClick={() => openCorrection(receipt)} className="mt-3 min-h-10 border border-amber-300 bg-amber-50 px-3 text-sm font-semibold text-amber-900">{sw ? "Sahihisha malipo ya risiti" : "Correct receipt payment"}</button>}</div></details>)}{!loading && !visibleReceipts.length && <p className="border border-dashed border-gray-300 p-8 text-center text-sm text-gray-500">{sw ? "Hakuna risiti zinazolingana na vichujio." : "No receipts match these filters."}</p>}</div>
+      {Boolean(report?.summary.usdReceiptCount) && <section className="space-y-2 border-y border-gray-200 py-3">
+        <label className="flex flex-wrap items-center gap-2 text-sm font-semibold">{sw ? "Sarafu ya muonekano" : "Display currency"}
+          <select value={showUsd ? "USD" : "TZS"} onChange={(event) => {
+            const next = event.target.value === "USD"; setShowUsd(next);
+            try { window.localStorage.setItem("dukapilot:purchases-currency", next ? "USD" : "TZS"); } catch { /* storage unavailable */ }
+          }} className="min-h-10 rounded-md border border-gray-300 bg-white px-3"><option>TZS</option><option>USD</option></select>
+        </label>
+        {showUsd && <p className="text-sm">{sw ? "Gharama za bidhaa zilizoingizwa kwa USD pekee" : "Product costs originally entered in USD only"}: <strong>{formatUsdCents(report?.summary.usdProductCostCents ?? 0)}</strong> · {report?.summary.usdReceiptCount} / {report?.summary.receiptCount} {sw ? "risiti" : "receipts"}</p>}
+      </section>}
+      <section><div className="mb-2 flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-sm font-semibold text-gray-900">{sw ? "Historia ya risiti" : "Receipt history"}</h2><p className="mt-1 text-xs text-gray-500">{report?.pagination ? `${report.pagination.total} ${sw ? "risiti" : "receipts"}` : ""}</p></div>{loading && <span className="text-xs text-gray-500">{sw ? "Inasasisha…" : "Updating…"}</span>}</div><div className="space-y-2">{visibleReceipts.map((receipt) => <details key={receipt.id} className="border border-gray-200 bg-white"><summary className="flex min-h-14 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-3"><span className="min-w-0"><strong className="block truncate text-sm text-gray-950">{receipt.supplier?.name || (sw ? "Bila msambazaji" : "No supplier")}</strong><span className="block text-xs text-gray-500">{dateLabel(receipt.receivedAt, sw)}{receipt.invoiceNumber ? ` · ${receipt.invoiceNumber}` : ""} · {paymentLabel(receipt.paymentMethod, sw)} · {sw ? "imelipwa wakati wa kupokea" : "paid at receipt"}: {formatTZS(receipt.paidAtReceipt)}</span>{report?.recorders && <span className="block text-xs text-gray-600">{sw ? "Aliyerekodi" : "Recorded by"}: {recorderLabel(receipt.recorder, sw)}</span>}</span><span className="flex items-center gap-2"><strong className="text-sm text-brand-800">{showUsd && receipt.usdProductCostCents != null ? formatUsdCents(receipt.usdProductCostCents) : formatTZS(receipt.totalLandedCost)}</strong>{receipt.estimatedAllocation && <span className="text-[10px] font-semibold text-amber-800">{sw ? "MAKADIRIO" : "EST."}</span>}</span></summary><div className="border-t border-gray-100 px-3 py-2">{receipt.purchaseFx && receipt.usdProductCostCents != null && <PurchaseFxDetails fx={receipt.purchaseFx} cents={receipt.usdProductCostCents} sw={sw} />}<div className="divide-y divide-gray-100">{receipt.items?.map((item) => <div key={item.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span><span className="product-name">{item.product.name}</span> · {item.quantity} {item.product.unit}<ReceivedBatchDetails batches={item.receivedBatches} sw={sw} /></span><span>{showUsd && item.usdUnitCostCents != null ? formatUsdCents(item.usdUnitCostCents) : formatTZS(item.landedUnitCost)} / {item.product.unit}</span></div>)}</div><div className="mt-2 grid grid-cols-2 gap-2 border-t border-gray-100 pt-2 text-xs text-gray-600 sm:grid-cols-5"><span>{sw ? "Bidhaa" : "Products"}: {formatTZS(receipt.totalProductCost)}</span><span>{sw ? "Usafiri" : "Transport"}: {formatTZS(receipt.transportCost)}</span><span>{sw ? "Nyingine" : "Other"}: {formatTZS(receipt.otherCost)}</span><span>{sw ? "Imelipwa sasa" : "Paid at receipt"}: {formatTZS(receipt.paidAtReceipt)}</span><span>{sw ? "Jumla" : "Landed total"}: {formatTZS(receipt.totalLandedCost)}</span></div>{receipt.paymentCorrections?.length ? <div className="mt-2 space-y-1 border-t border-gray-100 pt-2 text-xs text-gray-600">{receipt.paymentCorrections.map((item) => <p key={item.id}>{sw ? "Marekebisho" : "Correction"}: {paymentLabel(item.previousMethod, sw)} {formatTZS(item.previousAmount)} → {paymentLabel(item.correctedMethod, sw)} {formatTZS(item.correctedAmount)} · {item.note}</p>)}</div> : null}{canCorrectReceiptPayment && <button type="button" onClick={() => openCorrection(receipt)} className="mt-3 min-h-10 border border-amber-300 bg-amber-50 px-3 text-sm font-semibold text-amber-900">{sw ? "Sahihisha malipo ya risiti" : "Correct receipt payment"}</button>}</div></details>)}{!loading && !visibleReceipts.length && <p className="border border-dashed border-gray-300 p-8 text-center text-sm text-gray-500">{sw ? "Hakuna risiti zinazolingana na vichujio." : "No receipts match these filters."}</p>}</div>
         {report?.pagination && report.pagination.totalPages > 1 && <div className="mt-3 flex items-center justify-between border-t border-gray-200 pt-3"><p className="text-xs text-gray-500">{sw ? `Ukurasa ${page} / ${report.pagination.totalPages}` : `Page ${page} of ${report.pagination.totalPages}`}</p><div className="flex gap-2"><button type="button" disabled={loading || page <= 1} onClick={() => setPage((value) => value - 1)} className="min-h-10 border border-gray-300 px-3 text-sm disabled:opacity-40">{sw ? "Iliyotangulia" : "Previous"}</button><button type="button" disabled={loading || page >= report.pagination.totalPages} onClick={() => setPage((value) => value + 1)} className="min-h-10 border border-gray-300 px-3 text-sm disabled:opacity-40">{sw ? "Inayofuata" : "Next"}</button></div></div>}
       </section>
       <p className="text-xs leading-5 text-gray-500">{sw ? "Manunuzi hujumlishwa kwa tarehe stock ilipopokelewa. Jumla ya landed cost ni gharama ya bidhaa pamoja na usafiri na nyingine; haimaanishi kuwa kiasi chote kililipwa. Kadi ya 'Kilicholipwa wakati wa kupokea' haijumuishi malipo ya baadaye. Si matumizi ya uendeshaji wala COGS; gharama huingia COGS bidhaa inapouzwa. Fungua Salio la Wasambazaji kwa salio, malipo yote na returns." : "Purchases are grouped by the date stock was received. Total landed cost includes products, transport, and other charges; it does not mean the full amount was paid. The Paid at receipt metric excludes later settlements. Purchases are not operating expenses or COGS; costs enter COGS when stock sells. Open Supplier Balances for balances, all payments, and returns."}</p>

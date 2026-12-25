@@ -61,7 +61,7 @@ function receiptWhere({ shopId, range, supplierId, paymentMethod, search }) {
   return where;
 }
 
-function reportFilter(range, supplierId, paymentMethod, search) {
+function reportFilter(range, supplierId, paymentMethod, search, recorderId) {
   const values = [];
   const clauses = ["sr.\"shopId\" = $1", "sr.\"voidedAt\" IS NULL"];
   const bind = (value) => { values.push(value); return `$${values.length + 1}`; };
@@ -69,6 +69,7 @@ function reportFilter(range, supplierId, paymentMethod, search) {
   if (range.to) clauses.push(`sr.\"receivedAt\" < ${bind(range.to)}`);
   if (supplierId === "__unassigned__") clauses.push('sr.\"supplierId\" IS NULL');
   else if (supplierId) clauses.push(`sr.\"supplierId\" = ${bind(supplierId)}`);
+  if (recorderId) clauses.push(`sr."receivedBy" = ${bind(recorderId)}`);
   if (paymentMethod) clauses.push(`${paidMethodSql} = ${bind(paymentMethod)}::\"PaymentMethod\"`);
   if (search) {
     const term = bind(`%${search}%`);
@@ -87,6 +88,14 @@ function effectiveReceiptPayment(receipt) {
 
 const report = asyncHandler(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
+  const showRecorders = !req.user.staffId;
+  const recorderId = String(req.query.recorderId || "").trim();
+  if (recorderId && !showRecorders) return res.status(403).json({ error: "Only owners can filter receipt recorders" });
+  const recorders = showRecorders ? [
+    { id: req.user.userId, name: "", owner: true },
+    ...await prisma.staffMember.findMany({ where: { shopId }, select: { id: true, name: true }, orderBy: [{ name: "asc" }, { id: "asc" }] }),
+  ] : [];
+  const recorderById = new Map(recorders.map((recorder) => [recorder.id, recorder]));
   const period = String(req.query.period || "month").toLowerCase();
   if (!["today", "week", "month", "quarter", "year", "all", "custom"].includes(period)) return res.status(400).json({ error: "Choose today, week, month, quarter, year, all, or custom" });
   if (period === "custom" && (!req.query.from || !req.query.to)) return res.status(400).json({ error: "Choose both start and end dates" });
@@ -102,7 +111,7 @@ const report = asyncHandler(async (req, res) => {
   const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, Number.parseInt(req.query.pageSize, 10) || 25));
   const exportMode = req.query.export === "1";
   const offset = (page - 1) * pageSize;
-  const filter = reportFilter(range, supplierId, paymentMethod, search);
+  const filter = reportFilter(range, supplierId, paymentMethod, search, recorderId);
   const optionsFilter = reportFilter(range, "", "", "");
   const queryParams = [shopId, ...filter.values];
   const supplierOptionParams = [shopId, ...optionsFilter.values];
@@ -112,7 +121,7 @@ const report = asyncHandler(async (req, res) => {
   const receiptOffsetParam = `$${queryParams.length + 2}`;
   const receiptIdsSql = `SELECT sr.id FROM stock_receipts sr LEFT JOIN suppliers sp ON sp.id = sr.\"supplierId\" WHERE ${filter.sql} ORDER BY sr.\"receivedAt\" DESC, sr.id DESC LIMIT ${receiptLimitParam} OFFSET ${receiptOffsetParam}`;
   const countSql = `SELECT COUNT(*)::int AS total FROM stock_receipts sr LEFT JOIN suppliers sp ON sp.id = sr.\"supplierId\" WHERE ${filter.sql}`;
-  const summarySql = `SELECT COUNT(*)::int AS \"receiptCount\", COALESCE(SUM(sr.\"totalProductCost\"), 0)::bigint AS \"productCost\", COALESCE(SUM(sr.\"transportCost\"), 0)::bigint AS \"transportCost\", COALESCE(SUM(sr.\"otherCost\"), 0)::bigint AS \"otherCost\", COALESCE(SUM(sr.\"totalLandedCost\"), 0)::bigint AS \"landedCost\", COALESCE(SUM(${paidAmountSql}), 0)::bigint AS \"paidAtReceipt\", COUNT(*) FILTER (WHERE sr.\"estimatedAllocation\")::int AS \"estimatedReceiptCount\" FROM stock_receipts sr LEFT JOIN suppliers sp ON sp.id = sr.\"supplierId\" WHERE ${filter.sql}`;
+  const summarySql = `SELECT COUNT(*)::int AS \"receiptCount\", COALESCE(SUM(sr.\"totalProductCost\"), 0)::bigint AS \"productCost\", COALESCE(SUM(sr.\"transportCost\"), 0)::bigint AS \"transportCost\", COALESCE(SUM(sr.\"otherCost\"), 0)::bigint AS \"otherCost\", COALESCE(SUM(sr.\"totalLandedCost\"), 0)::bigint AS \"landedCost\", COALESCE(SUM(${paidAmountSql}), 0)::bigint AS \"paidAtReceipt\", COUNT(*) FILTER (WHERE sr.\"estimatedAllocation\")::int AS \"estimatedReceiptCount\", COALESCE(SUM(sr."usdProductCostCents"), 0)::bigint AS "usdProductCostCents", COUNT(sr."usdProductCostCents")::int AS "usdReceiptCount" FROM stock_receipts sr LEFT JOIN suppliers sp ON sp.id = sr.\"supplierId\" WHERE ${filter.sql}`;
 
   const [summaryRows, paymentRows, supplierRows, supplierOptionRows, productRows, countRows, receiptIdRows] = await Promise.all([
     prisma.$queryRawUnsafe(summarySql, ...queryParams),
@@ -132,7 +141,7 @@ const report = asyncHandler(async (req, res) => {
       select: {
         id: true, receivedAt: true, invoiceNumber: true, paymentMethod: true, paidAtReceipt: true,
         totalProductCost: true, transportCost: true, otherCost: true, totalLandedCost: true,
-        estimatedAllocation: true,
+        estimatedAllocation: true, receivedBy: true, usdProductCostCents: true, purchaseFx: true,
         supplier: { select: { name: true } },
         paymentCorrections: { select: { id: true, previousCorrectionId: true, previousAmount: true, correctedAmount: true, previousMethod: true, correctedMethod: true, note: true, createdAt: true } },
       },
@@ -144,7 +153,10 @@ const report = asyncHandler(async (req, res) => {
       },
     }),
   }) : [];
-  const receiptById = new Map(fetchedReceipts.map((receipt) => [receipt.id, effectiveReceiptPayment(receipt)]));
+  const receiptById = new Map(fetchedReceipts.map(({ receivedBy, ...receipt }) => [
+    receipt.id,
+    effectiveReceiptPayment({ ...receipt, ...(showRecorders ? { recorder: recorderById.get(receivedBy) || null } : {}) }),
+  ]));
   const receipts = receiptIds.map((id) => receiptById.get(id)).filter(Boolean);
   const total = Number(countRows[0]?.total || 0);
   const summaryRow = summaryRows[0] || {};
@@ -160,12 +172,15 @@ const report = asyncHandler(async (req, res) => {
       landedCost: Number(summaryRow.landedCost || 0),
       paidAtReceipt: Number(summaryRow.paidAtReceipt || 0),
       estimatedReceiptCount: Number(summaryRow.estimatedReceiptCount || 0),
+      usdProductCostCents: Number(summaryRow.usdProductCostCents || 0),
+      usdReceiptCount: Number(summaryRow.usdReceiptCount || 0),
     },
     paymentBreakdown: paymentRows.map((row) => ({ paymentMethod: row.paymentMethod, receiptCount: Number(row.receiptCount || 0), paidAtReceipt: Number(row.paidAtReceipt || 0) })),
     suppliers: supplierRows.map((row) => ({ id: row.id, name: row.name, receiptCount: Number(row.receiptCount || 0), amount: Number(row.amount || 0) })),
     supplierOptions: supplierOptionRows.map((row) => ({ id: row.id, name: row.name, receiptCount: Number(row.receiptCount || 0) })),
     products: productRows.map((row) => ({ id: row.id, name: row.name, unit: row.unit, quantity: Number(row.quantity || 0), productCost: Number(row.productCost || 0), allocatedAdditionalCost: Number(row.allocatedAdditionalCost || 0), landedCost: Number(row.landedCost || 0) })),
     receipts,
+    ...(showRecorders ? { recorders } : {}),
     pagination: exportMode ? null : { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
   });
 });

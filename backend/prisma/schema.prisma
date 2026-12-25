@@ -339,6 +339,7 @@ model Shop {
   isCatalogPublished             Boolean                         @default(true)
   allowVariableSalePrices        Boolean                         @default(false)
   productNameCase                String                          @default("ORIGINAL")
+  allowUsdPurchaseCosts          Boolean                         @default(false)
   externalAiEnabled              Boolean                         @default(false)
   externalAiConsentAt            DateTime?
   externalAiConsentVersion        String?
@@ -1840,6 +1841,8 @@ model StockReceipt {
   requestHash         String?
   invoiceNumber       String?
   paymentDueDate      DateTime?                       @db.Date
+  usdProductCostCents Int?
+  purchaseFx          Json?
   paymentMethod       PaymentMethod                   @default(CASH)
   paidAtReceipt       Int                             @default(0)
   paymentReference    String?
@@ -2486,6 +2489,8 @@ model StockReceiptItem {
   id                      String               @id @default(cuid())
   quantity                Int
   unitCost                Int
+  usdUnitCostCents        Int?
+  receivedBatches         Json?
   productCost             Int
   allocatedAdditionalCost Int
   landedTotalCost         Int

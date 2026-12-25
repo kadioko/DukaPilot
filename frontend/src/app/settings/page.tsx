@@ -25,6 +25,7 @@ interface UserSettings {
     isCatalogPublished: boolean;
     allowVariableSalePrices?: boolean;
     productNameCase?: "ORIGINAL" | "UPPERCASE" | "LOWERCASE";
+    allowUsdPurchaseCosts?: boolean;
     hiddenMenuItems?: string[];
   };
 }
@@ -118,6 +119,8 @@ export default function SettingsPage() {
   const [pricingError, setPricingError] = useState("");
   const [pricingMsg, setPricingMsg] = useState("");
   const [nameCaseSaving, setNameCaseSaving] = useState(false);
+  const [purchaseCurrencySaving, setPurchaseCurrencySaving] = useState(false);
+  const [purchaseCurrencyError, setPurchaseCurrencyError] = useState("");
   const [nameCaseError, setNameCaseError] = useState("");
   const [nameCaseMessage, setNameCaseMessage] = useState("");
   const [externalAiSaving, setExternalAiSaving] = useState(false);
@@ -406,6 +409,25 @@ export default function SettingsPage() {
           </form>
         </SectionCard>
 
+        {settings?.role === "MERCHANT" && !settings.isStaff && settings.shop && (
+          <SectionCard title={lang === "sw" ? "Sarafu ya manunuzi" : "Purchase currency"} icon={<Tags className="h-4 w-4" />}>
+            <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" checked={settings.shop.allowUsdPurchaseCosts === true} disabled={purchaseCurrencySaving} onChange={async (event) => {
+                const enabled = event.target.checked;
+                setPurchaseCurrencySaving(true);
+                setPurchaseCurrencyError("");
+                try {
+                  const result = await api.patch<{ allowUsdPurchaseCosts: boolean }>("/settings/purchase-currency", { enabled }, lang);
+                  setSettings((current) => current?.shop ? { ...current, shop: { ...current.shop, allowUsdPurchaseCosts: result.allowUsdPurchaseCosts } } : current);
+                } catch (error) {
+                  setPurchaseCurrencyError(error instanceof Error ? error.message : (lang === "sw" ? "Imeshindikana kuhifadhi." : "Could not save the setting."));
+                } finally { setPurchaseCurrencySaving(false); }
+              }} />
+              {lang === "sw" ? "Ruhusu gharama za manunuzi kwa USD" : "Allow USD purchase costs"}
+            </label>
+            {purchaseCurrencyError && <p role="alert" className="text-sm text-red-700">{purchaseCurrencyError}</p>}
+          </SectionCard>
+        )}
         {/* Shop Details — merchant only */}
         {settings?.role === "MERCHANT" && !settings.isStaff && settings.shop && (
           <SectionCard title={lang === "sw" ? "Muonekano wa majina ya bidhaa" : "Product name display"} icon={<Tags className="h-4 w-4" />}>
