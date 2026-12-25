@@ -14,9 +14,9 @@ import ReceiptBatchFields, { type BatchDraft } from "./ReceiptBatchFields";
 import { PurchaseFxDetails, ReceivedBatchDetails, type PurchaseFx, type RecordedBatch } from "@/components/ui/ReceiptCostDetails";
 
 interface Supplier { id: string; name: string; }
-interface Product { id: string; name: string; unit: string; buyingPrice: number; sku?: string | null; supplier?: { id: string } | null; }
+interface Product { id: string; name: string; unit: string; buyingPrice: number; batchTracked?: boolean; sku?: string | null; supplier?: { id: string } | null; }
 interface ReceiveLine { productId: string; quantity: string; unitCost: string; }
-interface Order { id: string; status: string; invoiceNumber?: string | null; supplier: Supplier; items: Array<{ productId: string; quantity: number; receivedQuantity: number; unitPrice?: number | null; product: { name: string; unit: string; buyingPrice?: number } }>; }
+interface Order { id: string; status: string; invoiceNumber?: string | null; supplier: Supplier; items: Array<{ productId: string; quantity: number; receivedQuantity: number; unitPrice?: number | null; product: { name: string; unit: string; buyingPrice?: number; batchTracked?: boolean } }>; }
 interface StockReceipt extends CorrectableReceipt { paidAtReceipt: number; purchaseFx?: PurchaseFx; usdProductCostCents?: number | null; paymentMethod: string; receivedAt: string; supplier?: Supplier | null; hasReturnReversal?: boolean; items: Array<{ id: string; quantity: number; returnedQuantity?: number; landedUnitCost: number; receivedBatches?: RecordedBatch[] | null; product: { name: string; unit: string } }> }
 
 function today() { return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Dar_es_Salaam", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }
@@ -146,7 +146,7 @@ function ReceivingContent() {
       setInvoiceNumber(order.invoiceNumber || "");
       setProducts((current) => {
         const known = new Set(current.map((product) => product.id));
-        return [...current, ...order.items.filter((item) => !known.has(item.productId)).map((item) => ({ id: item.productId, name: item.product.name, unit: item.product.unit, buyingPrice: item.unitPrice ?? item.product.buyingPrice ?? 0 }))];
+        return [...current, ...order.items.filter((item) => !known.has(item.productId)).map((item) => ({ id: item.productId, name: item.product.name, unit: item.product.unit, buyingPrice: item.unitPrice ?? item.product.buyingPrice ?? 0, batchTracked: item.product.batchTracked }))];
       });
       setLines(order.items.filter((item) => item.quantity > item.receivedQuantity).map((item) => ({ productId: item.productId, quantity: String(item.quantity - item.receivedQuantity), unitCost: String(item.unitPrice ?? item.product.buyingPrice ?? 0) })));
     }).catch((error: unknown) => toast(error instanceof Error ? error.message : (lang === "sw" ? "Agizo halijapatikana." : "Order not found."), "error"));
@@ -159,7 +159,7 @@ function ReceivingContent() {
     setInvoiceNumber(order.invoiceNumber || "");
     setProducts((current) => {
       const known = new Set(current.map((product) => product.id));
-      return [...current, ...outstanding.filter((item) => !known.has(item.productId)).map((item) => ({ id: item.productId, name: item.product.name, unit: item.product.unit, buyingPrice: item.unitPrice ?? item.product.buyingPrice ?? 0 }))];
+      return [...current, ...outstanding.filter((item) => !known.has(item.productId)).map((item) => ({ id: item.productId, name: item.product.name, unit: item.product.unit, buyingPrice: item.unitPrice ?? item.product.buyingPrice ?? 0, batchTracked: item.product.batchTracked }))];
     });
     setLines(outstanding.map((item) => ({
       productId: item.productId,
@@ -277,6 +277,14 @@ function ReceivingContent() {
       || publishedRateDate > invoiceDate || invoiceDate > receivedAt || invoiceDate > today()
       || (publishedRateDate !== invoiceDate && !confirmEarlierRate))) {
       toast(lang === "sw" ? "Hakiki bei za USD, tarehe na kiwango cha BoT kabla ya kuhifadhi." : "Check the USD costs, dates and BoT rate before saving.", "error"); return;
+    }
+    if (estimatedTotalMode && lines.some((line) => productMap.get(line.productId)?.batchTracked)) {
+      toast(lang === "sw" ? "Kwa bidhaa za mafungu, weka gharama halisi kwa kila kipimo badala ya kutumia makadirio." : "Enter actual unit costs for batch-tracked products instead of estimating the bill.", "error"); return;
+    }
+    const needsBatches = lines.find((line) => productMap.get(line.productId)?.batchTracked && !batches[line.productId]?.length);
+    if (needsBatches) {
+      const name = productMap.get(needsBatches.productId)?.name;
+      toast(lang === "sw" ? `${name}: ongeza mafungu kabla ya kuhifadhi.` : `${name}: add the received batches before saving.`, "error"); return;
     }
     if (lines.some((line) => {
       const entries = batches[line.productId];

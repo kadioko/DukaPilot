@@ -35,8 +35,10 @@ import { LabelComposer } from "@/components/labels/LabelComposer";
 import { CurrencyInput } from "@/components/ui/CurrencyInput";
 import type { BarcodeType } from "@/components/labels/types";
 import { activePromotionPrice, toLocalDateTimeInput } from "@/lib/productPricing";
+import { batchExpired, sellableUnits, type BatchAvailability } from "@/lib/stockBatches";
+import { InventoryBatchPanel, OpenBatchForm } from "./InventoryBatchPanel";
 
-interface Product {
+interface Product extends BatchAvailability {
   id: string;
   name: string;
   labelName?: string | null;
@@ -166,9 +168,11 @@ interface StockSummary {
 const PRODUCTS_PER_PAGE = 50;
 
 function expiryStatus(p: Product, lang: string): { label: string; color: string } | null {
+  if (p.batchTracked && p.batches?.some((batch) => batchExpired(batch))) return { label: lang === "sw" ? "Mafungu yaliyoisha muda" : "Expired batches", color: "bg-red-100 text-red-700" };
   if (p.doesNotExpire) return { label: lang === "en" ? "Does not expire" : "Haiishi muda", color: "bg-gray-100 text-gray-500" };
-  if (!p.expiryDate) return null;
-  const exp = new Date(p.expiryDate);
+  const expiry = p.batchTracked ? p.batches?.[0]?.expiryDate : p.expiryDate;
+  if (!expiry) return null;
+  const exp = new Date(expiry);
   const dateKey = (date: Date) => {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Dar_es_Salaam", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
     const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
@@ -235,6 +239,7 @@ function InventoryContent() {
   const [showForm, setShowForm] = useState(false);
   const [editProduct, setEditProduct] = useState<Product | null>(null);
   const [adjustProduct, setAdjustProduct] = useState<Product | null>(null);
+  const [openingBatchProduct, setOpeningBatchProduct] = useState<Product | null>(null);
   const [deleteProduct, setDeleteProduct] = useState<Product | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const [actionMenuProductId, setActionMenuProductId] = useState<string | null>(null);
@@ -1081,7 +1086,7 @@ function InventoryContent() {
                           </span>
                         )}
                         {p.isInternalUse && <span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-800">{lang === "sw" ? "Matumizi ya ndani - haiuzwi" : "Internal use - not for sale"}</span>}
-                        {!p.isInternalUse && p.isCatalogVisible === false && (
+                        {!p.isInternalUse && (p.isCatalogVisible === false || p.batchTracked) && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
                             <EyeOff className="h-3 w-3" aria-hidden="true" />
                             {lang === "sw" ? "Haionekani kwenye orodha ya umma" : "Hidden from catalog"}
@@ -1104,8 +1109,9 @@ function InventoryContent() {
                             {p.currentStock} {p.unit}
                           </p>
                         </div>
+                        {p.batchTracked && <div><p className="text-xs text-gray-500">{lang === "sw" ? "Zinauzika" : "Sellable"}</p><p className="text-sm font-bold text-gray-800">{sellableUnits(p)} {p.unit}</p></div>}
                         {canViewFinancials && <div>
-                          <p className="text-xs text-gray-400">{t("inventory.buyingPrice", lang)}</p>
+                          <p className="text-xs text-gray-400">{p.batchTracked ? (lang === "sw" ? "Bei ya kumbukumbu" : "Reference purchase cost") : t("inventory.buyingPrice", lang)}</p>
                           <p className="text-sm font-medium text-gray-700">{p.buyingPrice == null ? "-" : formatTZS(p.buyingPrice)}</p>
                         </div>}
                         {canViewSellingPrices && !p.isInternalUse && <div>
@@ -1113,14 +1119,14 @@ function InventoryContent() {
                           <p className="text-sm font-medium text-brand-700">{formatTZS(activePromotionPrice(p))}</p>
                           {activePromotionPrice(p) !== p.sellingPrice && <p className="text-xs text-gray-500"><span className="line-through">{formatTZS(p.sellingPrice)}</span> <span className="font-semibold text-emerald-700">{lang === "sw" ? "OFA" : "SALE"}</span></p>}
                         </div>}
-                        {canViewFinancials && !p.isInternalUse && <div>
+                        {canViewFinancials && !p.isInternalUse && !p.batchTracked && <div>
                           <p className="text-xs text-gray-400">{t("inventory.marginLabel", lang)}</p>
                           <p className={`text-sm font-medium ${p.sellingPrice - p.buyingPrice < 0 ? "text-red-600" : "text-green-600"}`}>{formatTZS(p.sellingPrice - p.buyingPrice)} <span className="text-xs">({margin(p)}%)</span></p>
                         </div>}
                       </div>
                     </div>
                     {canManageInventory && <div className="relative flex flex-shrink-0 items-start gap-2">
-                      <button
+                      {p.batchTracked ? <Link href="/receiving" className="flex min-h-11 items-center gap-1.5 rounded-lg bg-brand-50 px-3 text-xs font-semibold text-brand-700"><ArrowUp className="h-4 w-4" />{lang === "sw" ? "Pokea stock" : "Receive stock"}</Link> : <button
                         onClick={() => {
                           setAdjustProduct(p);
                           setAdjustForm({ type: "IN", quantity: "", note: "" });
@@ -1131,7 +1137,7 @@ function InventoryContent() {
                       >
                         <ArrowUp className="w-4 h-4" />
                         {lang === "sw" ? "Ongeza stock" : "Restock"}
-                      </button>
+                      </button>}
                       <button
                         onClick={() => setActionMenuProductId((current) => current === p.id ? null : p.id)}
                         aria-label={`${lang === "sw" ? "Vitendo vya" : "Actions for"} ${p.name}`}
@@ -1141,13 +1147,15 @@ function InventoryContent() {
                         <MoreVertical className="h-4 w-4" />
                       </button>
                       {actionMenuProductId === p.id && <div className="absolute right-0 top-12 z-20 w-44 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-xl">
+                        {canManageCatalog && !p.batchTracked && !p.isInternalUse && !p.doesNotExpire && <button type="button" onClick={() => { setOpeningBatchProduct(p); setActionMenuProductId(null); }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"><Package className="h-4 w-4" />{lang === "sw" ? "Fuatilia mafungu" : "Enable batch tracking"}</button>}
                         <button onClick={() => { setLabelProduct(p); setActionMenuProductId(null); }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"><Printer className="h-4 w-4" />{lang === "sw" ? "Chapisha lebo" : "Print label"}</button>
-                        {canManageCatalog && !p.isInternalUse && <button onClick={() => toggleCatalogVisibility(p)} disabled={saving} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">{p.isCatalogVisible === false ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}{p.isCatalogVisible === false ? (lang === "sw" ? "Onyesha kwenye orodha" : "Show in catalog") : (lang === "sw" ? "Ficha kwenye orodha" : "Hide from catalog")}</button>}
+                        {canManageCatalog && !p.isInternalUse && !p.batchTracked && <button onClick={() => toggleCatalogVisibility(p)} disabled={saving} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">{p.isCatalogVisible === false ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}{p.isCatalogVisible === false ? (lang === "sw" ? "Onyesha kwenye orodha" : "Show in catalog") : (lang === "sw" ? "Ficha kwenye orodha" : "Hide from catalog")}</button>}
                         <button onClick={() => { openEdit(p); setActionMenuProductId(null); }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"><Edit2 className="h-4 w-4" />{t("common.edit", lang)}</button>
                         <button onClick={() => { setDeleteProduct(p); setActionMenuProductId(null); }} disabled={saving} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50 disabled:opacity-50"><Trash2 className="h-4 w-4" />{t("inventory.deleteProduct", lang)}</button>
                       </div>}
                     </div>}
                   </div>
+                  {p.batchTracked && <InventoryBatchPanel product={p} sw={lang === "sw"} owner={canManageCatalog} onSaved={() => fetchProducts(true)} />}
                 </div>
               );
             })}
@@ -1202,11 +1210,11 @@ function InventoryContent() {
               <input aria-label={t("inventory.nameLabel", lang)} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
                 className={INPUT} placeholder={t("inventory.namePlaceholder", lang)} />
             </Field>
-            {canManageCatalog && <label className="flex items-start gap-3 border border-blue-200 bg-blue-50 p-3">
+            {canManageCatalog && !editProduct?.batchTracked && <label className="flex items-start gap-3 border border-blue-200 bg-blue-50 p-3">
               <input type="checkbox" checked={form.isInternalUse} onChange={(event) => setForm((current) => ({ ...current, isInternalUse: event.target.checked, isCatalogVisible: event.target.checked ? false : current.isCatalogVisible, ...(event.target.checked ? { promotionPrice: "", promotionStartsAt: "", promotionEndsAt: "" } : {}) }))} className="mt-0.5 h-5 w-5 border-blue-300 text-brand-600" />
               <span><span className="block text-sm font-semibold text-blue-950">{lang === "sw" ? "Matumizi ya ndani - haiuzwi" : "Internal use - not for sale"}</span><span className="mt-0.5 block text-xs leading-5 text-blue-900">{lang === "sw" ? "Kwa chakula cha mifugo, mbegu, mbolea au viungo vya jikoni. Bado itafuatiliwa kwenye stock na gharama zake zitahesabiwa ikitumika kwenye uzalishaji. Haitapatikana kwenye mauzo au katalogi." : "For feed, seed, fertilizer or kitchen ingredients. Stock remains tracked and its cost moves into production when used. It will not appear in sales or the public catalog."}</span></span>
             </label>}
-            {canManageCatalog && <label className="flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+            {canManageCatalog && !editProduct?.batchTracked && <label className="flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
               <input type="checkbox" checked={form.isCatalogVisible && !form.isInternalUse} disabled={form.isInternalUse} onChange={(event) => setForm({ ...form, isCatalogVisible: event.target.checked })} className="mt-0.5 h-5 w-5 rounded border-gray-300 text-brand-600 disabled:opacity-50" />
               <span>
                 <span className="block text-sm font-semibold text-gray-800">{lang === "sw" ? "Onyesha bidhaa hii kwenye orodha ya umma" : "Show this product in the public catalog"}</span>
@@ -1222,7 +1230,7 @@ function InventoryContent() {
                   className={INPUT} placeholder="UNG001" /><label className="flex items-center gap-1.5 text-xs text-gray-600"><input aria-label={lang === "sw" ? "Tengeneza code ya bidhaa moja kwa moja" : "Generate product code automatically"} type="checkbox" checked={form.generateSku} onChange={(e) => setForm({ ...form, generateSku: e.target.checked, sku: e.target.checked ? "" : form.sku })} />{lang === "sw" ? "Tengeneza SKU ya DukaPilot" : "Generate DukaPilot SKU"}</label></div>
               </Field>
               <Field label={t("inventory.unitLabel", lang)}>
-                <><input aria-label={t("inventory.unitLabel", lang)} list="dukapilot-product-units" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} className={INPUT} placeholder={lang === "sw" ? "Mfano: nusu ya kuku" : "For example: half chicken"} /><datalist id="dukapilot-product-units">{["pcs", "kg", "litre", "box", "crate", "bag", "pkt", "bar", "bottle", "can", "glass", "plate", "serving", "portion", "nusu ya kuku", "robo ya kuku", "kuku mzima", "skewer"].map((unit) => <option key={unit} value={unit} />)}</datalist></>
+                <><input aria-label={t("inventory.unitLabel", lang)} disabled={editProduct?.batchTracked} list="dukapilot-product-units" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} className={INPUT} placeholder={lang === "sw" ? "Mfano: nusu ya kuku" : "For example: half chicken"} /><datalist id="dukapilot-product-units">{["pcs", "kg", "litre", "box", "crate", "bag", "pkt", "bar", "bottle", "can", "glass", "plate", "serving", "portion", "nusu ya kuku", "robo ya kuku", "kuku mzima", "skewer"].map((unit) => <option key={unit} value={unit} />)}</datalist></>
               </Field>
             </div>
             {isFoodBusiness && <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-950">{lang === "sw" ? "Kwa restaurant au bar, tumia unit inayouzwa: mfano nusu ya kuku, robo ya kuku, plate, glass au bottle. Kwa kuku 1 mzima inayouzwa nusu, tumia Andaa Chakula baada ya kupokea ingredients; kila mauzo yataondoa portion 1." : "For a restaurant or bar, use the sellable unit: for example half chicken, quarter chicken, plate, glass, or bottle. After receiving ingredients, use Prepare Food; each sale removes one portion."}</p>}
@@ -1264,7 +1272,7 @@ function InventoryContent() {
                 <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                   <p className="text-xs font-medium text-gray-600">{t("inventory.currentStockLabel", lang)}</p>
                   <p className="mt-1 text-sm font-bold text-gray-950">{editProduct.currentStock} {editProduct.unit}</p>
-                  <button type="button" onClick={() => { setShowForm(false); setAdjustProduct(editProduct); }} className="mt-2 text-xs font-semibold text-brand-700 hover:text-brand-900">{t("inventory.adjustStock", lang)}</button>
+                  {editProduct.batchTracked ? <Link href="/receiving" className="mt-2 inline-block text-xs font-semibold text-brand-700">{lang === "sw" ? "Pokea stock" : "Receive stock"}</Link> : <button type="button" onClick={() => { setShowForm(false); setAdjustProduct(editProduct); }} className="mt-2 text-xs font-semibold text-brand-700 hover:text-brand-900">{t("inventory.adjustStock", lang)}</button>}
                 </div>
               ) : <Field label={t("inventory.currentStockLabel", lang)}>
                 <input aria-label={t("inventory.currentStockLabel", lang)} type="number" min="0" step="1" value={form.currentStock} onChange={(e) => setForm({ ...form, currentStock: e.target.value })}
@@ -1300,7 +1308,7 @@ function InventoryContent() {
             </Field>
 
             {/* Expiry section */}
-            <div className="border border-gray-200 rounded-lg p-3 space-y-2">
+            <fieldset disabled={editProduct?.batchTracked} className="border border-gray-200 rounded-lg p-3 space-y-2 disabled:opacity-60">
               <p className="text-xs font-semibold text-gray-600 uppercase tracking-wide flex items-center gap-1.5">
                 <CalendarClock className="w-3.5 h-3.5" /> {t("inventory.expirySection", lang)}
               </p>
@@ -1325,7 +1333,7 @@ function InventoryContent() {
                   />
                 </Field>
               )}
-            </div>
+            </fieldset>
             </fieldset>
 
             <div className="flex gap-2 pt-2">
@@ -1380,6 +1388,10 @@ function InventoryContent() {
           </div>
         </Modal>
       )}
+
+      {openingBatchProduct && <Modal title={`${lang === "sw" ? "Fuatilia mafungu" : "Enable batch tracking"}: ${openingBatchProduct.name}`} onClose={() => setOpeningBatchProduct(null)}>
+        <OpenBatchForm product={openingBatchProduct} sw={lang === "sw"} onSaved={async () => { await fetchProducts(true); setOpeningBatchProduct(null); }} />
+      </Modal>}
 
       {/* Adjust Stock Modal */}
       {adjustProduct && (

@@ -6,6 +6,7 @@ import { ArrowDownToLine, ArrowLeft, ArrowUpFromLine, History, RefreshCw, Search
 import AppShell from "@/components/layout/AppShell";
 import { api, getCurrentSession } from "@/lib/api";
 import { useLang } from "@/lib/i18n";
+import { batchLabel, type StockBatchView } from "@/lib/stockBatches";
 
 type MovementType = "IN" | "OUT" | "ADJUSTMENT";
 type TypeFilter = "ALL" | MovementType;
@@ -15,6 +16,7 @@ interface Movement {
   type: MovementType;
   quantity: number;
   note?: string | null;
+  stockBatch?: StockBatchView | null;
   createdAt: string;
   product: { id: string; name: string; sku?: string | null; unit: string; currentStock: number };
   stockReceipt?: { id: string; invoiceNumber?: string | null; supplier?: { id: string; name: string } | null } | null;
@@ -53,7 +55,8 @@ function sourceLabel(movement: Movement, sw: boolean) {
     MANUAL_REVERSAL: ["Marekebisho ya tukio", "Manual correction"],
     OTHER: ["Tukio la stock", "Stock movement"],
   };
-  return labels[movement.source || "OTHER"][sw ? 0 : 1];
+  const source = labels[movement.source || "OTHER"][sw ? 0 : 1];
+  return movement.stockBatch ? `${source} · ${sw ? "Fungu" : "Batch"} ${batchLabel(movement.stockBatch)}` : source;
 }
 
 function StockHistoryContent() {

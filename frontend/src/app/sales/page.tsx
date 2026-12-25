@@ -13,8 +13,10 @@ import { normalizeWhatsAppNumber } from "@/lib/phone";
 import ReceiptActions from "@/components/sales/ReceiptActions";
 import { type PendingSale, pendingSalesTransaction, watchPendingSales, legacyPendingOfflineSalesCount, offlineSalesScope, scopedOfflineKey, setActiveOfflineSalesScope } from "@/lib/offlineSalesStorage";
 import { activePromotionPrice } from "@/lib/productPricing";
+import BatchPickFields from "@/components/sales/BatchPickFields";
+import { availableBatches, batchExpired, batchLabel, sellableUnits, validBatchPicks, type BatchAvailability, type BatchPick, type StockBatchView } from "@/lib/stockBatches";
 
-interface Product {
+interface Product extends BatchAvailability {
   id: string;
   serviceId?: string;
   name: string;
@@ -36,6 +38,8 @@ interface CartItem {
   product: Product;
   quantity: number;
   unitPrice: number;
+  batchPicks?: BatchPick[];
+  batchRevision?: number;
 }
 
 interface SaleRecord {
@@ -51,7 +55,7 @@ interface SaleRecord {
   customerPhone?: string | null;
   debt?: { amountPaid: number } | null;
   shop?: { name: string };
-  items: Array<{ id: string; productId?: string | null; quantity: number; returnedQuantity: number; unitPrice: number; listedUnitPrice?: number | null; totalPrice: number; name?: string | null; unit?: string | null; product?: { id: string; name: string; unit: string } | null }>;
+  items: Array<{ id: string; productId?: string | null; quantity: number; returnedQuantity: number; unitPrice: number; listedUnitPrice?: number | null; totalPrice: number; name?: string | null; unit?: string | null; stockBatch?: StockBatchView | null; product?: { id: string; name: string; unit: string; batchTracked?: boolean } | null }>;
   returns?: Array<{ id: string; reason: string; totalAmount: number; debtReduction: number; refundAmount: number; refundMethod?: string | null; paymentRef?: string | null; createdAt: string; reversal?: { id: string; reason: string; totalAmount: number; debtRestored: number; refundRecoveredAmount: number; recoveryMethod?: string | null; paymentRef?: string | null; createdAt: string } | null; items: Array<{ saleItemId: string; quantity: number; restockQuantity: number; damagedQuantity: number; totalAmount: number }> }>;
 }
 
@@ -144,11 +148,16 @@ function formatSyncTime(value: string | null) {
 }
 
 function isExpired(product: Product) {
+  if (product.batchTracked) return product.currentStock > 0 && sellableUnits(product) === 0;
   if (product.doesNotExpire || !product.expiryDate) return false;
   const expiry = new Date(product.expiryDate);
   const today = new Date();
   expiry.setHours(23, 59, 59, 999);
   return expiry < today;
+}
+
+function cartStock(product: Product) {
+  return product.serviceId ? 2147483647 : sellableUnits(product);
 }
 
 function receiptLabel(sale: SaleRecord) {
@@ -177,6 +186,8 @@ function SalesContent() {
   const [productRevision, setProductRevision] = useState(0);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
+  const checkoutAttempt = useRef<{ fingerprint: string; reference: string } | null>(null);
+  const checkoutInFlight = useRef(false);
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
   const [emptyPriceDrafts, setEmptyPriceDrafts] = useState<Record<string, boolean>>({});
   const [saleMode, setSaleMode] = useState<"RETAIL" | "WHOLESALE">("RETAIL");
@@ -562,7 +573,7 @@ function SalesContent() {
       if (existing) {
         return prev.map((i) =>
           i.product.id === product.id
-            ? { ...i, quantity: Math.min(i.quantity + 1, product.serviceId ? 2147483647 : product.currentStock) }
+            ? { ...i, product, quantity: Math.min(i.quantity + 1, cartStock(product)), batchPicks: undefined, batchRevision: (i.batchRevision ?? 0) + 1 }
             : i
         );
       }
@@ -614,7 +625,7 @@ function SalesContent() {
       prev
         .map((i) =>
           i.product.id === productId
-            ? { ...i, quantity: Math.max(0, Math.min(i.quantity + delta, i.product.serviceId ? 2147483647 : i.product.currentStock)) }
+            ? { ...i, quantity: Math.max(0, Math.min(i.quantity + delta, cartStock(i.product))), batchPicks: undefined }
             : i
         )
         .filter((i) => i.quantity > 0)
@@ -629,7 +640,7 @@ function SalesContent() {
   function setCartQuantity(productId: string, value: number) {
     const cartItem = cart.find((item) => item.product.id === productId);
     if (cartItem) {
-      const stock = cartItem.product.serviceId ? 2147483647 : Math.max(0, Math.floor(cartItem.product.currentStock));
+      const stock = Math.max(0, Math.floor(cartStock(cartItem.product)));
       if (stock === 0) {
         removeFromCart(productId);
         toast(lang === "sw" ? `${cartItem.product.name} haina stock tena.` : `${cartItem.product.name} is no longer in stock.`, "error");
@@ -637,7 +648,7 @@ function SalesContent() {
         const requested = Number.isFinite(value) ? Math.floor(value) : cartItem.quantity;
         const quantity = Math.max(1, Math.min(requested || 1, stock));
         if (Number.isFinite(value) && quantity !== value) toast(lang === "sw" ? `Idadi imepunguzwa hadi stock iliyopo (${stock}).` : `Quantity was limited to available stock (${stock}).`, "error");
-        setCart((current) => current.map((item) => item.product.id === productId ? { ...item, quantity } : item));
+        setCart((current) => current.map((item) => item.product.id === productId && item.quantity !== quantity ? { ...item, quantity, batchPicks: undefined } : item));
       }
     }
     setQuantityDrafts((current) => {
@@ -667,6 +678,19 @@ function SalesContent() {
   const changeDue = Number(amountTendered || 0) - total;
   const cashShort = paymentMethod === "CASH" && Boolean(amountTendered) && changeDue < 0;
   const profit = canViewFinancials ? cart.reduce((sum, i) => sum + i.quantity * (i.unitPrice - (i.product.buyingPrice || 0)), 0) : 0;
+  const hasBatchItems = cart.some((item) => item.product.batchTracked);
+
+  async function refreshCartBatch(productId: string) {
+    try {
+      const { product } = await api.get<{ product: Product }>(`/products/${encodeURIComponent(productId)}`, lang);
+      setCart((current) => current.map((item) => item.product.id === productId
+        ? { ...item, product, batchPicks: undefined, batchRevision: (item.batchRevision ?? 0) + 1 }
+        : item));
+      refreshProducts();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("common.error", lang), "error");
+    }
+  }
 
   function updateCustomerFromPhone(phone: string) {
     setCustomerPhone(phone);
@@ -820,7 +844,15 @@ function SalesContent() {
   }
 
   async function completeSale() {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || checkoutInFlight.current) return;
+    if (hasBatchItems && !navigator.onLine) {
+      toast(lang === "sw" ? "Unganisha intaneti ili kuthibitisha stock ya batch kabla ya kuuza." : "Go online to verify the batch stock before selling.", "error");
+      return;
+    }
+    if (cart.some((item) => item.product.batchTracked && !validBatchPicks(item.batchPicks ?? [], availableBatches(item.product), item.quantity))) {
+      toast(lang === "sw" ? "Hakiki batch ulizochukua kwa kila bidhaa kabla ya kuuza." : "Confirm the batches you physically picked for each product before selling.", "error");
+      return;
+    }
     if (paymentMethod === "CREDIT" && !customerPhone.trim()) {
       toast(lang === "sw" ? "Weka namba ya simu ya mteja kwa mauzo ya deni." : "Enter the customer phone for credit sales.", "error");
       return;
@@ -829,13 +861,12 @@ function SalesContent() {
       toast(lang === "sw" ? `Pesa iliyotolewa imepungua kwa ${formatTZS(Math.abs(changeDue))}.` : `The amount tendered is short by ${formatTZS(Math.abs(changeDue))}.`, "error");
       return;
     }
-    setCompleting(true);
-    const clientReference = newLocalId();
-    const payload = {
+    const draft = {
       items: cart.map((i) => ({
         ...(i.product.serviceId ? { serviceId: i.product.serviceId } : { productId: i.product.id }),
         quantity: i.quantity,
         unitPrice: i.unitPrice,
+        ...(i.product.batchTracked ? { batchPicks: i.batchPicks } : {}),
       })),
       saleMode,
       paymentMethod,
@@ -843,10 +874,16 @@ function SalesContent() {
       customerName: customerName.trim() || undefined,
       customerPhone: customerPhone.trim() || undefined,
       dueDate: paymentMethod === "CREDIT" && creditDueDate ? creditDueDate : undefined,
-      clientReference,
     };
+    const fingerprint = JSON.stringify(draft);
+    const clientReference = checkoutAttempt.current?.fingerprint === fingerprint ? checkoutAttempt.current.reference : newLocalId();
+    checkoutAttempt.current = { fingerprint, reference: clientReference };
+    const payload = { ...draft, clientReference };
+    checkoutInFlight.current = true;
+    setCompleting(true);
     try {
       const result = await api.post<{ sale: SaleRecord }>("/sales", payload, lang);
+      checkoutAttempt.current = null;
       setCompletedSale(result.sale);
       setCompletedChange(paymentMethod === "CASH" && amountTendered ? Math.max(0, changeDue) : null);
       toast(lang === "sw" ? `Mauzo yamekamilika. Risiti ${receiptLabel(result.sale)}.` : `Sale complete. Receipt ${receiptLabel(result.sale)}.`, "success");
@@ -863,7 +900,8 @@ function SalesContent() {
       }
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : t("common.error", lang);
-      const canQueue = typeof navigator !== "undefined" && (!navigator.onLine || isNetworkError(e));
+      const canQueue = typeof navigator !== "undefined" && (!navigator.onLine || isNetworkError(e) || (hasBatchItems && e instanceof ApiError &&
+        ([502, 503, 504].includes(e.status ?? 0) || e.failureType === "INVALID_RESPONSE")));
       if (canQueue && offlineScope) {
         let queued: PendingSale[];
         try {
@@ -886,17 +924,26 @@ function SalesContent() {
         reportSyncEvent({ status: "QUEUED", total, message: queuedEvent.message, attempts: 0, localId: queued[queued.length - 1].id });
         setPendingSales(queued);
         setSyncHistory(nextHistory.slice(0, 10));
+        checkoutAttempt.current = null;
         setCart([]);
         setPaymentRef("");
         setCustomerName("");
         setCustomerPhone("");
         setCreditDueDate("");
         setAmountTendered("");
-        toast(lang === "sw" ? "Mtandao haupo. Mauzo yamehifadhiwa na yatasawazishwa baadaye." : "Offline. Sale saved and will sync later.", "success");
+        toast(hasBatchItems
+          ? (lang === "sw" ? "Mauzo hayajathibitishwa. Kagua hali ya usawazishaji kabla ya kurekodi tena." : "Sale not confirmed. Check sync status before recording it again.")
+          : (lang === "sw" ? "Mtandao haupo. Mauzo yamehifadhiwa na yatasawazishwa baadaye." : "Offline. Sale saved and will sync later."), hasBatchItems ? "error" : "success");
       } else {
+        if (!canQueue) checkoutAttempt.current = null;
+        if (hasBatchItems && e instanceof ApiError && e.status === 409) {
+          setCart((current) => current.map((item) => ({ ...item, batchPicks: undefined })));
+          await Promise.all(cart.filter((item) => item.product.batchTracked).map((item) => refreshCartBatch(item.product.id)));
+        }
         toast(message, "error");
       }
     } finally {
+      checkoutInFlight.current = false;
       setCompleting(false);
     }
   }
@@ -1168,7 +1215,7 @@ function SalesContent() {
                       <button disabled={unavailable} onClick={() => addToCart(p)} className="min-h-0 flex-1 text-left disabled:cursor-not-allowed">
                         <p className={`product-name break-words text-sm font-medium leading-tight ${unavailable ? "text-gray-500" : "text-gray-800"}`}>{p.name}</p>
                         <p className={`mt-1 text-xs font-semibold ${outOfStock || expired ? "text-red-600" : "text-gray-500"}`}>
-                          {p.serviceId ? (lang === "sw" ? "Huduma - haihitaji stock" : "Service - no stock needed") : expired ? (lang === "sw" ? "Muda umeisha" : "Expired") : outOfStock ? (lang === "sw" ? "Stock imeisha" : "Out of stock") : `${p.currentStock} ${p.unit} ${t("dashboard.remaining", lang)}`}
+                          {p.serviceId ? (lang === "sw" ? "Huduma - haihitaji stock" : "Service - no stock needed") : expired ? (lang === "sw" ? "Muda umeisha" : "Expired") : outOfStock ? (lang === "sw" ? "Stock imeisha" : "Out of stock") : `${cartStock(p)} ${p.unit} ${p.batchTracked ? (lang === "sw" ? "zinauzika" : "sellable") : t("dashboard.remaining", lang)}`}
                         </p>
                       <p className={`mt-1 text-sm font-bold ${unavailable ? "text-gray-500" : "text-brand-700"}`}>{formatTZS(defaultPriceFor(p))}</p>
                       {!unavailable && saleMode !== "WHOLESALE" && defaultPriceFor(p) !== p.sellingPrice && <p className="text-xs text-gray-500"><span className="line-through">{formatTZS(p.sellingPrice)}</span> <span className="font-semibold text-emerald-700">{lang === "sw" ? "OFA" : "SALE"}</span></p>}
@@ -1176,7 +1223,8 @@ function SalesContent() {
                         {!unavailable && p.wholesalePrice != null && p.wholesaleMinQty != null && <p className="mt-0.5 text-[10px] text-gray-400">{t("sales.wholesaleMinHint", lang).replace("{n}", String(p.wholesaleMinQty))}</p>}
                         {inCart && <span className="rounded-full bg-brand-600 px-1.5 py-0.5 text-xs text-white">x{inCart.quantity}</span>}
                       </button>
-                      {outOfStock && canManageStock && (
+                      {outOfStock && canManageStock && p.batchTracked && <Link href="/receiving" className="mt-2 text-xs font-semibold text-brand-800 underline">{lang === "sw" ? "Pokea stock kwa batch" : "Receive stock by batch"}</Link>}
+                      {outOfStock && canManageStock && !p.batchTracked && (
                         <button onClick={() => { setRestockProduct(p); setRestockQuantity(""); }} className="mt-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-brand-200 bg-white px-2 py-2 text-xs font-bold text-brand-800 hover:bg-brand-50">
                           <PackagePlus className="h-4 w-4" />{lang === "sw" ? "Ongeza stock" : "Restock"}
                         </button>
@@ -1213,7 +1261,8 @@ function SalesContent() {
                   <>
                     <div className="space-y-3 mb-4 max-h-56 overflow-y-auto">
                       {cart.map((item) => (
-                        <div key={item.product.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-gray-100 p-2 sm:flex sm:border-0 sm:p-0">
+                        <div key={item.product.id} className="space-y-2">
+                        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-gray-100 p-2 sm:flex sm:border-0 sm:p-0">
                           <div className="min-w-0 sm:flex-1">
                             <p className="product-name text-xs font-medium text-gray-800 truncate">{item.product.name}</p>
                             {variablePricesEnabled ? (
@@ -1242,7 +1291,7 @@ function SalesContent() {
                               type="number"
                               inputMode="numeric"
                               min={1}
-                              max={item.product.serviceId ? 2147483647 : item.product.currentStock}
+                              max={cartStock(item.product)}
                               step={1}
                               value={quantityDrafts[item.product.id] ?? item.quantity}
                               onChange={(event) => setQuantityDrafts((current) => ({ ...current, [item.product.id]: event.target.value }))}
@@ -1253,7 +1302,7 @@ function SalesContent() {
                               onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
                               className="h-11 w-16 rounded-lg border border-gray-300 bg-white px-1 text-center text-base font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-brand-500 sm:h-9 sm:text-sm"
                             />
-                            <button aria-label={`${lang === "sw" ? "Ongeza idadi ya" : "Increase quantity of"} ${item.product.name}`} disabled={item.quantity >= (item.product.serviceId ? 2147483647 : item.product.currentStock)} onClick={() => updateQty(item.product.id, 1)} className="w-11 h-11 rounded-full bg-brand-100 text-brand-700 flex items-center justify-center min-h-0 disabled:opacity-40 sm:h-9 sm:w-9">
+                            <button aria-label={`${lang === "sw" ? "Ongeza idadi ya" : "Increase quantity of"} ${item.product.name}`} disabled={item.quantity >= cartStock(item.product)} onClick={() => updateQty(item.product.id, 1)} className="w-11 h-11 rounded-full bg-brand-100 text-brand-700 flex items-center justify-center min-h-0 disabled:opacity-40 sm:h-9 sm:w-9">
                               <Plus className="w-3 h-3" />
                             </button>
                           </div>
@@ -1263,6 +1312,10 @@ function SalesContent() {
                               <X className="w-3.5 h-3.5" />
                             </button>
                           </div>
+                        </div>
+                        {item.product.batchTracked && <BatchPickFields key={`${item.quantity}:${item.batchRevision ?? 0}`} batches={availableBatches(item.product)} quantity={item.quantity} confirmed={Boolean(item.batchPicks)} sw={lang === "sw"}
+                          onConfirm={(picks) => setCart((current) => current.map((row) => row.product.id === item.product.id ? { ...row, batchPicks: picks } : row))}
+                          onRefresh={() => refreshCartBatch(item.product.id)} />}
                         </div>
                       ))}
                     </div>
@@ -1274,7 +1327,7 @@ function SalesContent() {
                       </div>
                       {canViewFinancials && <div className="flex justify-between text-sm">
                         <span className="text-gray-500">{t("sales.profit", lang)}</span>
-                        <span className="font-bold text-green-600">{formatTZS(profit)}</span>
+                        <span className="font-bold text-green-600">{hasBatchItems ? (lang === "sw" ? "Baada ya mauzo" : "After checkout") : formatTZS(profit)}</span>
                       </div>}
                     </div>
 
@@ -1410,6 +1463,7 @@ function SalesContent() {
                       {sale.items.map((item, i) => (
                         <p key={item.id || i} className="text-xs text-gray-500 py-0.5">
                           {item.product?.name || item.name || "Custom service"} x {item.quantity} @ {formatTZS(item.unitPrice)}
+                          {item.stockBatch && <span className="ml-2 text-gray-500">Batch {batchLabel(item.stockBatch)}</span>}
                           {item.listedUnitPrice != null && item.listedUnitPrice !== item.unitPrice && <span className="ml-1 text-amber-700">({lang === "sw" ? "bei ya kawaida" : "listed"}: {formatTZS(item.listedUnitPrice)})</span>}
                           {item.returnedQuantity > 0 && <span className="ml-2 font-semibold text-amber-800">{lang === "sw" ? `Imerejeshwa ${item.returnedQuantity}; imebaki ${item.quantity - item.returnedQuantity}` : `Returned ${item.returnedQuantity}; ${item.quantity - item.returnedQuantity} remaining`}</span>}
                         </p>
@@ -1506,12 +1560,15 @@ function SalesContent() {
                 if (!draft) return null;
                 const remaining = item.quantity - item.returnedQuantity;
                 if (remaining <= 0) return null;
+                const cannotRestock = item.stockBatch ? batchExpired(item.stockBatch) : Boolean(item.product?.batchTracked);
                 return <div key={item.id} className="rounded-lg border border-gray-200 p-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2"><p className="font-semibold text-gray-900">{item.product?.name || item.name || (lang === "sw" ? "Huduma" : "Service")}</p><p className="text-xs text-gray-500">{lang === "sw" ? `Zimerudishwa ${item.returnedQuantity}/${item.quantity}` : `Returned ${item.returnedQuantity}/${item.quantity}`} · {formatTZS(Math.round(item.totalPrice / item.quantity))} {lang === "sw" ? "kwa kipande (wastani)" : "per unit (average)"}</p></div>
+                  {item.stockBatch && <p className="mt-1 text-xs text-gray-600">Batch {batchLabel(item.stockBatch)}</p>}
+                  {cannotRestock && <p className="mt-1 text-xs font-medium text-amber-800">{lang === "sw" ? "Rejesho hili halitarudi kwenye stock: batch imeisha muda au haijulikani." : "This return cannot be restocked: the batch is expired or unknown."}</p>}
                   <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    <label className="grid gap-1 text-xs font-medium text-gray-600"><span>{lang === "sw" ? "Idadi inayorejeshwa" : "Quantity returned"}</span><input type="number" min="0" max={remaining} step="1" inputMode="numeric" value={draft.quantity} onChange={(event) => setReturnLines((lines) => lines.map((line) => line.saleItemId === item.id ? { ...line, quantity: event.target.value, ...(item.productId ? { restockQuantity: event.target.value, damagedQuantity: "0" } : {}) } : line))} className="h-10 rounded-lg border border-gray-300 px-2 text-base text-gray-900" /></label>
+                    <label className="grid gap-1 text-xs font-medium text-gray-600"><span>{lang === "sw" ? "Idadi inayorejeshwa" : "Quantity returned"}</span><input type="number" min="0" max={remaining} step="1" inputMode="numeric" value={draft.quantity} onChange={(event) => setReturnLines((lines) => lines.map((line) => line.saleItemId === item.id ? { ...line, quantity: event.target.value, ...(item.productId ? { restockQuantity: cannotRestock ? "0" : event.target.value, damagedQuantity: cannotRestock ? event.target.value : "0" } : {}) } : line))} className="h-10 rounded-lg border border-gray-300 px-2 text-base text-gray-900" /></label>
                     {item.productId ? <>
-                      <label className="grid gap-1 text-xs font-medium text-gray-600"><span>{lang === "sw" ? "Inauzika, rudisha stock" : "Sellable, restock"}</span><input type="number" min="0" max={Number(draft.quantity || 0)} step="1" inputMode="numeric" value={draft.restockQuantity} onChange={(event) => setReturnLines((lines) => lines.map((line) => line.saleItemId === item.id ? { ...line, restockQuantity: event.target.value } : line))} className="h-10 rounded-lg border border-gray-300 px-2 text-base text-gray-900" /></label>
+                      <label className="grid gap-1 text-xs font-medium text-gray-600"><span>{lang === "sw" ? "Inauzika, rudisha stock" : "Sellable, restock"}</span><input type="number" min="0" max={Number(draft.quantity || 0)} step="1" inputMode="numeric" disabled={cannotRestock} value={draft.restockQuantity} onChange={(event) => setReturnLines((lines) => lines.map((line) => line.saleItemId === item.id ? { ...line, restockQuantity: event.target.value } : line))} className="h-10 rounded-lg border border-gray-300 px-2 text-base text-gray-900" /></label>
                       <label className="grid gap-1 text-xs font-medium text-gray-600"><span>{lang === "sw" ? "Imeharibika" : "Damaged / write-off"}</span><input type="number" min="0" max={Number(draft.quantity || 0)} step="1" inputMode="numeric" value={draft.damagedQuantity} onChange={(event) => setReturnLines((lines) => lines.map((line) => line.saleItemId === item.id ? { ...line, damagedQuantity: event.target.value } : line))} className="h-10 rounded-lg border border-gray-300 px-2 text-base text-gray-900" /></label>
                     </> : <p className="col-span-1 self-end pb-2 text-xs text-gray-500">{lang === "sw" ? "Huduma hii haiathiri stock." : "Service line; inventory is not affected."}</p>}
                   </div>

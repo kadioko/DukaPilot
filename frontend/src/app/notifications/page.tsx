@@ -5,11 +5,11 @@ import Link from "next/link";
 import AppShell from "@/components/layout/AppShell";
 import { api } from "@/lib/api";
 import { useLang } from "@/lib/i18n";
-import { AlertTriangle, Bell, ChevronRight, CircleCheck, CreditCard, FileText, Gift, HandCoins, Package, RefreshCw, ShoppingBag, WifiOff } from "lucide-react";
+import { AlertTriangle, Bell, CalendarClock, ChevronRight, CircleCheck, CreditCard, FileText, Gift, HandCoins, Package, RefreshCw, ShoppingBag, WifiOff } from "lucide-react";
 
 interface NotificationItem {
   id: string;
-  type: "LOW_STOCK" | "DEBT" | "CUSTOMER_ORDER" | "SYNC" | "SUBSCRIPTION" | "QUOTATION" | "REFERRAL_REWARD";
+  type: "LOW_STOCK" | "STOCK_EXPIRY" | "DEBT" | "CUSTOMER_ORDER" | "SYNC" | "SUBSCRIPTION" | "QUOTATION" | "REFERRAL_REWARD";
   severity: "URGENT" | "WARNING" | "ACTION";
   title: string;
   titleSw: string;
@@ -22,6 +22,7 @@ interface NotificationItem {
 
 const icons: Record<NotificationItem["type"], typeof Bell> = {
   LOW_STOCK: Package,
+  STOCK_EXPIRY: CalendarClock,
   DEBT: HandCoins,
   CUSTOMER_ORDER: ShoppingBag,
   SYNC: WifiOff,

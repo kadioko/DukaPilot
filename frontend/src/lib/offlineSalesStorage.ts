@@ -68,7 +68,7 @@ export interface PendingSale {
   attempts?: number;
   lastError?: string;
   payload?: {
-    items?: Array<{ productId?: string; serviceId?: string; quantity: number; unitPrice: number }>;
+    items?: Array<{ productId?: string; serviceId?: string; quantity: number; unitPrice: number; batchPicks?: Array<{ id: string; quantity: number }> }>;
     clientReference?: string;
     saleMode: "RETAIL" | "WHOLESALE";
     paymentMethod: string;

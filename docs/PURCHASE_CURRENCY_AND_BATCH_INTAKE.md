@@ -1,9 +1,8 @@
 # Purchase Currency and Batch Intake
 
-This release records batches on receipt lines. It does not yet track which
-batch remains on the shelf or which batch was sold. Inventory and POS keep
-their existing product-level stock, expiry checks, and costing. Do not use
-receipt batch details as a count of remaining or sellable units.
+Receipt batch details show what arrived. **Inventory > Batches on hand**
+shows what remains for products whose owner has enabled batch tracking.
+Other products still use product-level stock, expiry, and costing.
 
 ## Receive batches
 
@@ -16,9 +15,42 @@ receipt batch details as a count of remaining or sellable units.
 4. Review the saved batch dates in the receipt under Receive Stock or Purchases.
    These are intake records and are not changed by a later sale or return.
 
-No batches or expiry dates are inferred for existing stock. A full batch
-ledger needs opening-stock setup and batch-aware sales, returns, transfers,
-and adjustments before it can replace product-level expiry checks.
+## Track and sell batches
+
+1. As owner, open **Inventory > product menu > Enable batch tracking**.
+   Start with one expiring product. Physically count all its remaining
+   stock, including expired units. Enter quantity, expiry, optional printed
+   batch number, and original cost per unit for each opening batch. The
+   quantities must match Inventory. If stock is zero, start without any
+   opening batches. DukaPilot does not infer opening stock from old receipt
+   records. Tracking cannot be turned off after activation.
+2. In **Receive Stock**, enter the actual unit cost in TZS or USD and record
+   all received batches. Estimated grocery-bill allocation is not available
+   for tracked items. Batches on the same receipt line share that line's
+   landed unit cost; rounding differences are allocated in whole TZS.
+3. In **Sales**, pick the suggested earliest-expiring stock (or specify a
+   different eligible batch), then confirm what you physically picked.
+   Checkout verifies availability online. If the outcome is uncertain,
+   check the sales sync queue before trying to record it again.
+4. Inventory separates physical stock from the quantity that can be sold.
+   The printed expiry date is the last sellable date in Tanzania business
+   time. Expired stock remains on hand until the owner writes it off from
+   **Batches on hand**, with a reason. The action appears in Stock History
+   and does not post an expense or change old sale profit. In-app Notifications
+   link to expired and soon-to-expire stock in the selected branch.
+5. In **Sales History**, choose the original line and batch when returning
+   stock. A sellable return restores the original units and cost; an expired
+   or untraceable return can be refunded but cannot go back into stock.
+   A return correction can only take the restored cost and units back from
+   the same batch. Profit reports use the recorded cost of each sold batch,
+   not the latest product buying price.
+
+The first release is for POS sale products with expiry dates. Tracked items
+are excluded from the public catalog and cannot use stock-changing transfers,
+supplier returns, legacy adjustments or counts, receipt quantity corrections,
+or quotation conversion until those workflows can identify physical batches.
+Complete or cancel any open customer orders before enabling tracking. Do not
+activate it on items that rely on those workflows yet.
 
 ## Log a USD purchase
 
@@ -47,5 +79,7 @@ does not revalue product costs. Existing invoice and note corrections are
 available, but changing quantities on USD or batch receipts needs a reviewed
 correction, so historical batch quantities and FX snapshots cannot drift.
 
-Apply the receipt batch and USD costs database migration before deploying
-the matching backend and frontend. There is no historical backfill.
+Apply `20261225000100_receipt_batches_and_usd_costs` and
+`20261225000200_live_stock_batches` before deploying the matching backend
+and frontend. There is no historical backfill. Verify first on a demo shop
+with a mix of expired and unexpired stock.
