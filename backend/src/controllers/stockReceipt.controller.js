@@ -2,6 +2,7 @@ const prisma = require("../lib/prisma");
 const crypto = require("crypto");
 const { getShopIdForUser, getBillingShopIdForUser } = require("../lib/shopAccess");
 const { normalizePurchaseFx, convertUsdLine, normalizeReceivedBatches, MAX_MONEY } = require("../lib/purchaseIntake");
+const { batchRows, batchConflict } = require("../lib/stockBatches");
 const { findOpenCashSession } = require("../lib/cashSession");
 const { findVisibleSupplier } = require("../lib/supplierAccess");
 const { invalidateDashboardHistory } = require("../services/dashboard-cache.service");
@@ -268,6 +269,13 @@ const receive = asyncHandler(async (req, res) => {
 
     const products = await tx.product.findMany({ where: { id: { in: items.map((item) => item.productId) }, shopId, isActive: true } });
     if (products.length !== items.length) throw Object.assign(new Error("One or more products do not belong to this shop"), { status: 400 });
+    const tracked = new Set(products.filter((product) => product.batchTracked).map((product) => product.id));
+    if (estimatedTotalMode && tracked.size) {
+      throw batchConflict("Batch-tracked products require the actual unit cost. Turn off estimated bill allocation or receive them separately.");
+    }
+    if (products.some((product) => product.batchTracked && !batchByProduct.has(product.id))) {
+      throw batchConflict("Enter the quantities and expiry dates for every batch-tracked product before receiving stock.");
+    }
     const allocatedItems = estimatedTotalMode
       ? allocateEstimatedGroceryCost(items, totalGroceryBill, transportCost, otherCost, new Map(products.map((product) => [product.id, product])))
       : distributeLandedCost(items, transportCost, otherCost, purchaseFx ? (item) => usdByProduct.get(item.productId).tzs : undefined);
@@ -310,17 +318,21 @@ const receive = asyncHandler(async (req, res) => {
     });
     if (created.paymentMethod === "CASH" && created.paidAtReceipt > 0) await recordAutomaticCashEvent(tx, { shopId, sourceType: "STOCK_RECEIPT", sourceId: created.id, amount: -created.paidAtReceipt, occurredAt: created.createdAt });
 
-    for (const item of allocatedItems) {
-      await tx.stockReceiptItem.create({
+    for (const item of [...allocatedItems].sort((a, b) => a.productId.localeCompare(b.productId))) {
+      const savedItem = await tx.stockReceiptItem.create({
         data: { ...item, stockReceiptId: created.id, productId: item.productId,
           ...(purchaseFx ? { usdUnitCostCents: usdByProduct.get(item.productId).usdUnitCostCents } : {}),
           ...(batchByProduct.has(item.productId) ? { receivedBatches: batchByProduct.get(item.productId) } : {}) },
       });
       await tx.product.update({ where: { id: item.productId }, data: { currentStock: { increment: item.quantity }, buyingPrice: item.landedUnitCost } });
-      await tx.stockMovement.create({
+      const movements = tracked.has(item.productId)
+        ? (await tx.stockBatch.createManyAndReturn({ data: batchRows(batchByProduct.get(item.productId), item.quantity, item.landedTotalCost, item.productId, savedItem.id), select: { id: true, initialQuantity: true } }))
+          .map((batch) => ({ stockBatchId: batch.id, quantity: batch.initialQuantity }))
+        : [{ quantity: item.quantity }];
+      for (const movement of movements) await tx.stockMovement.create({
         data: {
           type: "IN",
-          quantity: item.quantity,
+          ...movement,
           note: invoiceNumber ? `Stock receipt ${invoiceNumber}` : `Stock receipt #${created.id.slice(-6)}`,
           productId: item.productId,
           stockReceiptId: created.id,

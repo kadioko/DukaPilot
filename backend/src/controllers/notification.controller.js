@@ -1,6 +1,8 @@
 const prisma = require("../lib/prisma");
 const { getBillingShopIdForUser, getShopIdForUser } = require("../lib/shopAccess");
 const { isSubscriptionActive } = require("../middleware/subscription");
+const { expirySql } = require("../lib/stockBatches");
+const { startOfTanzaniaDay } = require("../lib/businessTime");
 
 function asyncHandler(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -16,7 +18,10 @@ const list = asyncHandler(async (req, res) => {
     canViewReports: true,
   };
 
-  const [shop, products, debts, customerOrders, syncFailures, quotations, referralRewards] = await Promise.all([
+  const now = new Date();
+  const today = startOfTanzaniaDay(now);
+  const expiryEnd = new Date(+today + 31 * 86400000);
+  const [shop, products, debts, customerOrders, syncFailures, quotations, referralRewards, expiryRows] = await Promise.all([
     prisma.shop.findUnique({
       where: { id: shopId },
       select: { id: true, plan: true, trialEndsAt: true, subscriptionEndsAt: true, isActive: true },
@@ -43,6 +48,12 @@ const list = asyncHandler(async (req, res) => {
         orderBy: { rewardedAt: "desc" },
         take: 20,
       })
+      : [],
+    permissions.canManageStock || permissions.canViewStock
+      ? prisma.$queryRaw`
+        SELECT COUNT(*) FILTER (WHERE ${expirySql(today, expiryEnd, true)})::int AS expired,
+               COUNT(*) FILTER (WHERE ${expirySql(today, expiryEnd, false)})::int AS "expiringSoon"
+        FROM products p WHERE p."shopId" = ${shopId} AND p."isActive" AND p."currentStock" > 0`
       : [],
   ]);
 
@@ -78,6 +89,10 @@ const list = asyncHandler(async (req, res) => {
       count: lowStock.length,
     });
   }
+
+  const { expired = 0, expiringSoon = 0 } = expiryRows[0] || {};
+  if (expired) items.push({ id: "stock-expired", type: "STOCK_EXPIRY", severity: "URGENT", title: `${expired} items contain expired stock`, titleSw: `Bidhaa ${expired} zina stock iliyoisha muda`, description: "Review the affected stock in Inventory.", descriptionSw: "Kagua stock iliyoathirika kwenye Inventory.", href: "/inventory?expiryStatus=EXPIRED", count: expired });
+  if (expiringSoon) items.push({ id: "stock-expiring", type: "STOCK_EXPIRY", severity: "WARNING", title: `${expiringSoon} items contain stock expiring within 30 days`, titleSw: `Bidhaa ${expiringSoon} zina stock inayoisha ndani ya siku 30`, description: "Check expiry dates and use eligible stock first.", descriptionSw: "Kagua tarehe na tumia kwanza stock ambayo bado inauzika.", href: "/inventory?expiryStatus=EXPIRING_SOON", count: expiringSoon });
 
   if (debts.length) {
     const owed = debts.reduce((sum, debt) => sum + debt.amount - debt.amountPaid, 0);
@@ -122,7 +137,6 @@ const list = asyncHandler(async (req, res) => {
     });
   }
 
-  const now = new Date();
   const expiringQuotes = quotations.filter((quote) => quote.status === "SENT" && quote.expiryDate && quote.expiryDate >= now && quote.expiryDate <= new Date(now.getTime() + 3 * 86400000));
   const overdueDeposits = quotations.filter((quote) => quote.depositDueDate && quote.depositDueDate < now && quote.depositRequiredAmount > quote.amountPaid);
   if (overdueDeposits.length) {

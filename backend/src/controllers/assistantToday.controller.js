@@ -14,6 +14,7 @@ const { normalizePhone, isValidPhone } = require("../lib/phone");
 const { stockSummary, quotationSummary, farmSummary, listActions } = require("./assistant.controller");
 const { startOfTanzaniaDay, endOfTanzaniaDay, startOfTanzaniaWeek, startOfTanzaniaMonth, addTanzaniaMonths, tanzaniaDateKey } = require("../lib/businessTime");
 const { occurredExpenseDateSql } = require("../lib/expenseReporting");
+const { expirySql, expiryFilter, attachAvailableBatches, dayDate } = require("../lib/stockBatches");
 
 const SOURCE_KEYS = ["salesToday", "inventory", "debts", "expenses", "quotations", "farm", "actionHistory"];
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -953,23 +954,31 @@ async function answerOperationalQuestion(req, intent, window, lang) {
   } else if (intent === "expiry" || intent === "expiredStock") {
     const start = startOfTanzaniaDay();
     const end = new Date(start.getTime() + 31 * DAY_MS);
-    const matchesSql = 'CASE WHEN $4::boolean THEN p."expiryDate" < $2 ELSE p."expiryDate" >= $2 AND p."expiryDate" < $3 END';
-    const metaRows = await prisma.$queryRawUnsafe(`
-      SELECT COUNT(*) FILTER (WHERE p."doesNotExpire" = FALSE)::int AS "expiryTracked",
-        COUNT(*) FILTER (WHERE p."doesNotExpire" = FALSE AND p."expiryDate" IS NULL)::int AS "missingDates",
-        COUNT(*) FILTER (WHERE p."doesNotExpire" = FALSE AND ${matchesSql})::int AS "matchingCount",
+    const expired = intent === "expiredStock";
+    const metaRows = await prisma.$queryRaw`
+      SELECT COUNT(*) FILTER (WHERE NOT p."batchTracked" AND NOT p."doesNotExpire" AND p."expiryDate" IS NULL)::int AS "missingDates",
+        COUNT(*) FILTER (WHERE ${expirySql(start, end, expired)})::int AS "matchingCount",
         COUNT(*) FILTER (WHERE p."doesNotExpire" = TRUE)::int AS "neverExpiresCount",
         MAX(p."updatedAt") AS "updatedAt"
-      FROM products p WHERE p."shopId" = $1 AND p."isActive" = TRUE`, shopId, start, end, intent === "expiredStock");
+      FROM products p WHERE p."shopId" = ${shopId} AND p."isActive" = TRUE`;
     const meta = metaRows[0] || {};
-    const products = await prisma.product.findMany({ where: { shopId, isActive: true, doesNotExpire: false, expiryDate: intent === "expiredStock" ? { lt: start } : { gte: start, lt: end } }, select: { name: true, expiryDate: true, updatedAt: true }, orderBy: [{ expiryDate: "asc" }, { id: "asc" }], take: 5 });
-    const items = products.map((item) => `${item.name} (${tanzaniaDateKey(item.expiryDate)})`).join(", ");
     const matchingCount = Number(meta.matchingCount || 0);
+    const products = matchingCount ? await attachAvailableBatches(prisma, await prisma.product.findMany({
+      where: { shopId, isActive: true, ...expiryFilter(start, 31, expired) },
+      select: { id: true, name: true, expiryDate: true, batchTracked: true }, orderBy: [{ name: "asc" }, { id: "asc" }], take: 5,
+    }), start) : [];
+    const items = products.map((item) => {
+      if (!item.batchTracked) return item.expiryDate ? `${item.name} (${tanzaniaDateKey(item.expiryDate)})` : item.name;
+      const batches = item.batches.filter((batch) => expired ? batch.expired : !batch.expired && batch.expiryDate < dayDate(end));
+      const quantity = batches.reduce((total, batch) => total + batch.remainingQuantity, 0);
+      const date = batches[0]?.expiryDate.toISOString().slice(0, 10);
+      return `${item.name} (${quantity} ${sw ? "vipande" : "units"}${date ? `; ${date}` : ""})`;
+    }).join(", ");
     const missingDates = Number(meta.missingDates || 0);
     const missingNote = missingDates ? (sw ? ` Bidhaa ${missingDates} hazina tarehe ya kuisha iliyorekodiwa, hivyo haziwezi kutathminiwa.` : ` ${missingDates} expiry-tracked products have no recorded date, so they cannot be assessed.`) : "";
     if (matchingCount) message = sw
-      ? `Bidhaa ${matchingCount} zina tarehe ${intent === "expiredStock" ? "zilizoisha" : "ndani ya siku 30 zijazo"}; za kwanza hadi 5: ${items}.${missingNote} Tarehe ni za bidhaa, si lazima za kila batch.`
-      : `${matchingCount} products have a recorded expiry ${intent === "expiredStock" ? "in the past" : "within the next 30 days"}; first up to 5: ${items}.${missingNote} Dates are product-level, not necessarily for each batch.`;
+      ? `Bidhaa ${matchingCount} zina tarehe ${expired ? "zilizoisha" : "ndani ya siku 30 zijazo"}; hadi 5: ${items}.${missingNote} Kwa bidhaa zinazofuatiliwa kwa mafungu, ni stock iliyobaki tu inayohesabiwa.`
+      : `${matchingCount} products have a recorded expiry ${expired ? "in the past" : "within the next 30 days"}; up to 5 shown: ${items}.${missingNote} For batch-tracked products, only remaining units are counted.`;
     else if (missingDates) message = sw
       ? `Hakuna tarehe ya bidhaa inayolingana iliyorekodiwa ${intent === "expiredStock" ? "kuwa imeisha" : "ndani ya siku 30 zijazo"}. Bidhaa ${missingDates} hazina tarehe iliyorekodiwa na haziwezi kutathminiwa; nyingine ${Number(meta.neverExpiresCount || 0)} zimewekwa kuwa haziishi muda.`
       : `No recorded product expiry matches ${intent === "expiredStock" ? "the past-date check" : "the next 30 days"}. ${missingDates} expiry-tracked products have no date and cannot be assessed; ${Number(meta.neverExpiresCount || 0)} are marked as not expiring.`;
@@ -977,7 +986,7 @@ async function answerOperationalQuestion(req, intent, window, lang) {
       ? `Hakuna bidhaa yenye tarehe iliyorekodiwa inayolingana ${intent === "expiredStock" ? "na zilizopita" : "na siku 30 zijazo"}. Bidhaa ${Number(meta.neverExpiresCount || 0)} zimewekwa kuwa haziishi muda.`
       : `No product with a recorded expiry matches ${intent === "expiredStock" ? "the past-date check" : "the next 30 days"}. ${Number(meta.neverExpiresCount || 0)} products are marked as not expiring.`;
     dataThrough = meta.updatedAt || null;
-    source = sw ? "Tarehe za bidhaa" : "Product expiry dates";
+    source = sw ? "Tarehe za bidhaa na mafungu" : "Product and batch expiry dates";
   } else if (intent === "expenseCategories") {
     const dateWasRecorded = occurredExpenseDateSql("e");
     const loadCategories = (from, to) => prisma.$queryRawUnsafe(

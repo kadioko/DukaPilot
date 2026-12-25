@@ -9,6 +9,7 @@ const { invalidateDashboardHistory } = require("../services/dashboard-cache.serv
 const { allocateCropHarvestForSale, reverseCropHarvestSaleAllocations } = require("../lib/cropHarvestSales");
 const { recordLiveAnimalSale, reverseLiveAnimalSales } = require("../lib/farmLivestockSales");
 const { recordAutomaticCashEvent, adjustAutomaticCashSource } = require("../services/cashHolding.service");
+const { visibleBatch, dayDate, confirmBatchPicks, changeBatch, costSlices } = require("../lib/stockBatches");
 
 function asyncHandler(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -39,6 +40,7 @@ function redactSale(sale, req) {
 
 const VALID_PAYMENT_METHODS = ['CASH', 'MPESA', 'TIGOPESA', 'AIRTEL_MONEY', 'HALOPESA', 'BANK', 'CREDIT'];
 const VALID_CHANNELS = ['POS', 'ONLINE'];
+const saleLineInclude = { product: { select: { id: true, name: true, unit: true, batchTracked: true } }, stockBatch: { select: visibleBatch } };
 
 const list = asyncHandler(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
@@ -87,7 +89,7 @@ const list = asyncHandler(async (req, res) => {
       include: {
         debt: { select: { amountPaid: true } },
         items: {
-          include: { product: { select: { id: true, name: true, unit: true } } },
+          include: saleLineInclude,
         },
         returns: { include: { items: true, reversal: true }, orderBy: { createdAt: "desc" } },
       },
@@ -122,7 +124,7 @@ const create = asyncHandler(async (req, res) => {
       where: { shopId, clientReference: normalizedClientReference, ...staffSaleScope(req) },
       include: {
         shop: { select: { name: true } },
-        items: { include: { product: { select: { id: true, name: true, unit: true } } } },
+        items: { include: saleLineInclude },
       },
     });
     if (existingSale) return res.json({ sale: redactSale(existingSale, req), reused: true });
@@ -161,7 +163,7 @@ const create = asyncHandler(async (req, res) => {
     if (product.isInternalUse) {
       return res.status(400).json({ error: `${product.name} is for internal use and cannot be sold` });
     }
-    if (!product.doesNotExpire && product.expiryDate && product.expiryDate < startOfTanzaniaDay()) {
+    if (!product.batchTracked && !product.doesNotExpire && product.expiryDate && product.expiryDate < startOfTanzaniaDay()) {
       return res.status(400).json({ error: `${product.name} is expired and cannot be sold` });
     }
     if (product.currentStock < item.quantity) {
@@ -206,7 +208,7 @@ const create = asyncHandler(async (req, res) => {
       priceAdjustedItemsCount += 1;
     }
     const totalPrice = unitPrice * item.quantity;
-    const itemProfit = (unitPrice - product.buyingPrice) * item.quantity;
+    const itemProfit = product.batchTracked ? totalPrice : (unitPrice - product.buyingPrice) * item.quantity;
     totalAmount += totalPrice;
     totalProfit += itemProfit;
     saleItemsData.push({
@@ -218,7 +220,7 @@ const create = asyncHandler(async (req, res) => {
       productId: item.productId,
     });
   }
-  if (!Number.isSafeInteger(totalAmount) || totalAmount > 2147483647 || !Number.isSafeInteger(totalProfit) || Math.abs(totalProfit) > 2147483647) {
+  if (!Number.isSafeInteger(totalAmount) || totalAmount > 2147483647) {
     return res.status(400).json({ error: "Sale total is too large" });
   }
 
@@ -233,6 +235,37 @@ const create = asyncHandler(async (req, res) => {
       select: { nextSaleNumber: true },
     });
     const receiptNumber = shopCounter.nextSaleNumber - 1;
+    const batchInputs = new Map(items.filter((item) => productMap[item.productId]?.batchTracked).map((item) => [item.productId, item]));
+    const batchLines = new Map();
+    // Match the product-row lock order used by receipt and batch adjustment writes.
+    if (batchInputs.size) {
+      if (normalizedClientReference) {
+        const saved = await tx.sale.findFirst({ where: { shopId, clientReference: normalizedClientReference, ...staffSaleScope(req) },
+          include: { shop: { select: { name: true } }, items: { include: saleLineInclude } } });
+        if (saved) throw Object.assign(new Error("Sale already recorded"), { savedSale: saved });
+      }
+      for (const productId of [...productIds].sort()) {
+        await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} AND "shopId" = ${shopId} FOR UPDATE`;
+      }
+    }
+    for (const productId of batchInputs.keys()) {
+      const input = batchInputs.get(productId);
+      const line = saleItemsData.find((entry) => entry.productId === productId);
+      const batches = await tx.stockBatch.findMany({ where: { productId, expiryDate: { gte: dayDate() }, remainingQuantity: { gt: 0 } } });
+      const picks = confirmBatchPicks(batches, input.batchPicks, line.quantity);
+      const parts = [];
+      for (const { batch, quantity } of picks) {
+        const slices = costSlices(batch, quantity);
+        const cost = slices.reduce((sum, part) => sum + part.quantity * part.buyingPrice, 0);
+        await changeBatch(tx, productId, batch.id, -quantity, -cost);
+        totalProfit -= cost;
+        for (const slice of slices) parts.push({ ...line, ...slice, stockBatchId: batch.id, totalPrice: slice.quantity * line.unitPrice });
+      }
+      batchLines.set(productId, parts);
+    }
+    if (!Number.isSafeInteger(totalProfit) || Math.abs(totalProfit) > 2147483647) {
+      throw Object.assign(new Error("Sale profit is outside the supported range"), { status: 400 });
+    }
     const newSale = await tx.sale.create({
       data: {
         totalAmount,
@@ -248,19 +281,19 @@ const create = asyncHandler(async (req, res) => {
         receiptNumber,
         cashSessionId: cashSession?.id || null,
         shopId,
-        items: { create: saleItemsData },
+        items: { create: saleItemsData.flatMap((item) => batchLines.get(item.productId) || [item]) },
       },
       include: {
         shop: { select: { name: true } },
         items: {
-          include: { product: { select: { id: true, name: true, unit: true } } },
+          include: saleLineInclude,
         },
       },
     });
     if (normalizedPaymentMethod === "CASH" && newSale.totalAmount > 0) await recordAutomaticCashEvent(tx, { shopId, sourceType: "SALE", sourceId: newSale.id, amount: newSale.totalAmount, occurredAt: newSale.createdAt });
 
     // Deduct stock with an in-transaction guard so concurrent sales cannot push stock negative.
-    for (const item of items) {
+    for (const item of [...items].sort((a, b) => String(a.productId || "").localeCompare(String(b.productId || "")))) {
       if (item.serviceId) continue;
       const product = productMap[item.productId];
       const updated = await tx.product.updateMany({
@@ -270,20 +303,25 @@ const create = asyncHandler(async (req, res) => {
       if (updated.count !== 1) {
         throw new Error(`Insufficient stock for ${product.name}. Available stock changed before checkout.`);
       }
-      await tx.stockMovement.create({
+      const parts = batchLines.get(item.productId);
+      const movements = parts ? [...new Set(parts.map((part) => part.stockBatchId))].map((stockBatchId) => ({
+        stockBatchId, quantity: parts.filter((part) => part.stockBatchId === stockBatchId).reduce((sum, part) => sum + part.quantity, 0),
+      })) : [{ quantity: item.quantity }];
+      for (const movement of movements) await tx.stockMovement.create({
         data: {
           type: "OUT",
-          quantity: item.quantity,
+          ...movement,
           note: `Sale receipt #${String(receiptNumber).padStart(6, "0")}`,
           productId: item.productId,
         },
       });
     }
 
-    await allocateCropHarvestForSale(tx, shopId, newSale.items);
+    const legacySaleItems = newSale.items.filter((item) => !item.stockBatchId);
+    await allocateCropHarvestForSale(tx, shopId, legacySaleItems);
     await recordLiveAnimalSale(tx, {
       shopId,
-      saleItems: newSale.items,
+      saleItems: legacySaleItems,
       quantityByProduct: Object.fromEntries(items.map((item) => [item.productId, item.quantity])),
       receiptNumber,
       recordedBy: req.user.staffId || req.user.userId,
@@ -312,6 +350,7 @@ const create = asyncHandler(async (req, res) => {
       return newSale;
     });
   } catch (error) {
+    if (error?.savedSale) return res.json({ sale: redactSale(error.savedSale, req), reused: true });
     // If the phone lost the successful response, the retry returns the
     // committed sale instead of taking stock a second time.
     if (error?.code !== "P2002" || !normalizedClientReference) throw error;
@@ -319,7 +358,7 @@ const create = asyncHandler(async (req, res) => {
       where: { shopId, clientReference: normalizedClientReference, ...staffSaleScope(req) },
       include: {
         shop: { select: { name: true } },
-        items: { include: { product: { select: { id: true, name: true, unit: true } } } },
+        items: { include: saleLineInclude },
       },
     });
     if (!existingSale) throw error;
@@ -381,12 +420,13 @@ const voidSale = asyncHandler(async (req, res) => {
     const receiptLabel = existing.receiptNumber ? `#${String(existing.receiptNumber).padStart(6, "0")}` : `#${existing.id.slice(-6)}`;
     await reverseCropHarvestSaleAllocations(tx, existing.items.map((item) => item.id));
     await reverseLiveAnimalSales(tx, { shopId, saleItemIds: existing.items.map((item) => item.id), voidedAt: new Date() });
-    for (const item of existing.items) {
+    for (const item of [...existing.items].sort((a, b) => String(a.productId || "").localeCompare(String(b.productId || "")))) {
       // Service quotation lines have no stock to return.
       if (!item.productId) continue;
       await tx.product.update({ where: { id: item.productId }, data: { currentStock: { increment: item.quantity } } });
+      if (item.stockBatchId) await changeBatch(tx, item.productId, item.stockBatchId, item.quantity, item.quantity * item.buyingPrice);
       await tx.stockMovement.create({
-        data: { type: "IN", quantity: item.quantity, note: `Voided sale ${receiptLabel}: ${reason}`, productId: item.productId },
+        data: { type: "IN", quantity: item.quantity, note: `Voided sale ${receiptLabel}: ${reason}`, productId: item.productId, ...(item.stockBatchId ? { stockBatchId: item.stockBatchId } : {}) },
       });
     }
     if (existing.debt) {
@@ -403,7 +443,7 @@ const voidSale = asyncHandler(async (req, res) => {
       where: { id: existing.id },
       include: {
         shop: { select: { name: true } },
-        items: { include: { product: { select: { id: true, name: true, unit: true } } } },
+        items: { include: saleLineInclude },
         returns: { include: { items: true, reversal: true }, orderBy: { createdAt: "desc" } },
       },
     });
@@ -425,7 +465,7 @@ const get = asyncHandler(async (req, res) => {
     where: { id: req.params.id, shopId, ...staffSaleScope(req) },
     include: {
       items: {
-        include: { product: { select: { id: true, name: true, unit: true, sellingPrice: true } } },
+        include: { ...saleLineInclude, product: { select: { ...saleLineInclude.product.select, sellingPrice: true } } },
       },
       returns: { include: { items: true, reversal: true }, orderBy: { createdAt: "desc" } },
     },

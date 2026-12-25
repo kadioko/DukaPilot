@@ -1,5 +1,6 @@
 const router = require("express").Router();
 const ctrl = require("../controllers/product.controller");
+const batches = require("../controllers/stockBatch.controller");
 const { authenticate, requireRole, requirePermission, requireAnyPermission } = require("../middleware/auth");
 const { requireActiveSubscription } = require("../middleware/subscription");
 const { productCreateValidation, productListValidation, productUpdateValidation } = require("../middleware/validation");
@@ -16,6 +17,8 @@ router.get("/prices", requireAnyPermission("canSell", "canViewSalePrices"), ctrl
 router.get("/:id", requireAnyPermission("canManageStock", "canSell"), ctrl.get);
 router.post("/", requirePermission("canManageStock"), productCreateValidation, ctrl.create);
 router.use(requirePermission("canManageStock"));
+router.post("/:id/batches/enable", batches.enable);
+router.post("/:id/batches/:batchId/write-off", batches.removeUnits);
 router.post("/import-csv", ctrl.importCsv);
 router.patch("/:id", productUpdateValidation, ctrl.update);
 router.delete("/:id", ctrl.remove);

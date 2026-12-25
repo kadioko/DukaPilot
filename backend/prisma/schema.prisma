@@ -1056,6 +1056,8 @@ model Product {
   currentStock             Float                   @default(0)
   minimumStock             Int                     @default(5) // low-stock threshold
   expiryDate               DateTime? // null = not set
+  batchTracked             Boolean                 @default(false)
+  stockBatches             StockBatch[]
   doesNotExpire            Boolean                 @default(false)
   isActive                 Boolean                 @default(true)
   isCatalogVisible         Boolean                 @default(true)
@@ -1277,6 +1279,8 @@ model StockMovement {
   quantity                 Float
   note                     String?
   productId                String
+  stockBatchId             String?
+  stockBatch               StockBatch?             @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
   product                  Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
   stockReceiptId           String?
   stockReceipt             StockReceipt?           @relation(fields: [stockReceiptId], references: [id], onDelete: SetNull)
@@ -1295,6 +1299,7 @@ model StockMovement {
   @@unique([productId, requestKey])
   @@index([productId, createdAt])
   @@index([receiptCorrectionId])
+  @@index([stockBatchId])
   @@map("stock_movements")
 }
 
@@ -1489,6 +1494,8 @@ model SaleItem {
   unitPrice              Int
   listedUnitPrice        Int?
   buyingPrice            Int
+  stockBatchId           String?
+  stockBatch             StockBatch?              @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
   totalPrice             Int
   saleId                 String
   sale                   Sale                    @relation(fields: [saleId], references: [id], onDelete: Cascade)
@@ -1504,6 +1511,7 @@ model SaleItem {
 
   @@index([saleId])
   @@index([productId])
+  @@index([stockBatchId])
   @@map("sale_items")
 }
 
@@ -2491,6 +2499,7 @@ model StockReceiptItem {
   unitCost                Int
   usdUnitCostCents        Int?
   receivedBatches         Json?
+  stockBatches            StockBatch[]
   productCost             Int
   allocatedAdditionalCost Int
   landedTotalCost         Int
@@ -2504,6 +2513,27 @@ model StockReceiptItem {
   @@index([stockReceiptId])
   @@index([productId])
   @@map("stock_receipt_items")
+}
+
+model StockBatch {
+  id                 String            @id @default(cuid())
+  productId          String
+  product            Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  stockReceiptItemId String?
+  stockReceiptItem   StockReceiptItem? @relation(fields: [stockReceiptItemId], references: [id], onDelete: Restrict)
+  code               String?
+  expiryDate         DateTime          @db.Date
+  initialQuantity    Int
+  initialCost        Int
+  remainingQuantity  Int
+  remainingCost      Int
+  createdAt          DateTime          @default(now())
+  sales              SaleItem[]
+  movements          StockMovement[]
+
+  @@index([productId, expiryDate, createdAt, id])
+  @@index([stockReceiptItemId])
+  @@map("stock_batches")
 }
 
 model OrderItem {

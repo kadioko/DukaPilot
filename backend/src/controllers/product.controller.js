@@ -11,6 +11,7 @@ const { hasPromotionInput, normalizePromotion } = require("../lib/productPricing
 const { redactProduct } = require("../lib/productRedaction");
 const { recordRequestPhase } = require("../middleware/requestDiagnostics");
 const { startOfTanzaniaDay } = require("../lib/businessTime");
+const { expiryFilter, expirySql, attachAvailableBatches } = require("../lib/stockBatches");
 
 const PRODUCT_IMPORT_MAX_ROWS = 200;
 const PRODUCT_IMPORT_MAX_BYTES = 500_000;
@@ -267,9 +268,9 @@ async function lowStockPage(shopId, {
   const usageFilter = usage === "FOR_SALE" ? Prisma.sql`AND "isInternalUse" = false`
     : usage === "INTERNAL" ? Prisma.sql`AND "isInternalUse" = true` : Prisma.empty;
   const expiryFilter = expiryStatus === "EXPIRING_SOON"
-    ? Prisma.sql`AND "doesNotExpire" = false AND "expiryDate" >= ${today} AND "expiryDate" < ${expiryLimit}`
+    ? Prisma.sql`AND ${expirySql(today, expiryLimit, false)}`
     : expiryStatus === "EXPIRED"
-      ? Prisma.sql`AND "doesNotExpire" = false AND "expiryDate" < ${today}`
+      ? Prisma.sql`AND ${expirySql(today, expiryLimit, true)}`
       : Prisma.empty;
   const searchFilter = term
     ? Prisma.sql`AND (name ILIKE ${`%${term}%`} OR "labelName" ILIKE ${`%${term}%`} OR sku ILIKE ${`%${term}%`} OR barcode = ${barcode} OR "manufacturerBarcode" = ${barcode} OR "internalBarcode" = ${barcode})`
@@ -278,7 +279,7 @@ async function lowStockPage(shopId, {
   let countRows;
   [idRows, countRows] = await Promise.all([
     prisma.$queryRaw`
-      SELECT id FROM products
+      SELECT id FROM products p
       WHERE "shopId" = ${shopId}
         AND "isActive" = true
         ${stockFilter}
@@ -289,7 +290,7 @@ async function lowStockPage(shopId, {
       ORDER BY "currentStock" ASC, name ASC
       LIMIT ${take} OFFSET ${skip}`,
     prisma.$queryRaw`
-      SELECT COUNT(*)::int AS count FROM products
+      SELECT COUNT(*)::int AS count FROM products p
       WHERE "shopId" = ${shopId}
         AND "isActive" = true
         ${stockFilter}
@@ -331,15 +332,7 @@ const list = asyncHandler(async (req, res) => {
   if (supplierId) where.supplierId = supplierId;
   if (stockStatus === "OUT") where.currentStock = 0;
   if (stockStatus === "IN_STOCK") where.currentStock = { gt: 0 };
-  const { today, end: expiryLimit } = expiryWindow();
-  if (expiryStatus === "EXPIRING_SOON") {
-    where.doesNotExpire = false;
-    where.expiryDate = { gte: today, lt: expiryLimit };
-  }
-  if (expiryStatus === "EXPIRED") {
-    where.doesNotExpire = false;
-    where.expiryDate = { lt: today };
-  }
+  if (expiryStatus === "EXPIRING_SOON" || expiryStatus === "EXPIRED") where.AND = [expiryFilter(new Date(), 31, expiryStatus === "EXPIRED")];
   if (search) where.OR = [
     { name: { contains: search, mode: "insensitive" } },
     { labelName: { contains: search, mode: "insensitive" } },
@@ -379,7 +372,7 @@ const list = asyncHandler(async (req, res) => {
   recordRequestPhase(req, "products.pageQuery", performance.now() - queryStartedAt);
 
   res.json({
-    products: products.map((product) => redactProduct(product, req)),
+    products: (await attachAvailableBatches(prisma, products)).map((product) => redactProduct(product, req)),
     pagination: {
       page: pageNumber,
       limit: limitNumber,
@@ -412,7 +405,8 @@ const get = asyncHandler(async (req, res) => {
     },
   });
   if (!product) return res.status(404).json({ error: "Product not found" });
-  res.json({ product: redactProduct(product, req) });
+  const [withBatches] = await attachAvailableBatches(prisma, [product]);
+  res.json({ product: redactProduct(withBatches, req) });
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -593,9 +587,9 @@ const getSummary = asyncHandler(async (req, res) => {
       COUNT(*) FILTER (WHERE "currentStock" > 0 AND "currentStock" <= "minimumStock")::int AS "lowStock",
       COUNT(*) FILTER (WHERE "currentStock" = 0)::int AS "outOfStock",
       COUNT(*) FILTER (WHERE "currentStock" > 0)::int AS "inStock",
-      COUNT(*) FILTER (WHERE "doesNotExpire" = false AND "expiryDate" >= ${today} AND "expiryDate" < ${expiryLimit})::int AS "expiringSoon",
-      COUNT(*) FILTER (WHERE "doesNotExpire" = false AND "expiryDate" < ${today})::int AS expired
-    FROM products
+      COUNT(*) FILTER (WHERE ${expirySql(today, expiryLimit, false)})::int AS "expiringSoon",
+      COUNT(*) FILTER (WHERE ${expirySql(today, expiryLimit, true)})::int AS expired
+    FROM products p
     WHERE "shopId" = ${shopId} AND "isActive" = true`;
   recordRequestPhase(req, "products.summaryQuery", performance.now() - queryStartedAt);
 
@@ -615,6 +609,9 @@ const update = asyncHandler(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
   const existing = await prisma.product.findFirst({ where: { id: req.params.id, shopId } });
   if (!existing) return res.status(404).json({ error: "Product not found" });
+  if (existing.batchTracked && (req.body.doesNotExpire === true || req.body.isInternalUse === true || req.body.expiryDate || (req.body.unit && req.body.unit !== existing.unit))) {
+    return res.status(409).json({ error: "A batch-tracked product uses batch expiry dates and must keep its selling unit." });
+  }
 
   if (Object.prototype.hasOwnProperty.call(req.body, "currentStock") && Number(req.body.currentStock) !== existing.currentStock) {
     const lang = getRequestLanguage(req);
@@ -795,6 +792,7 @@ const remove = asyncHandler(async (req, res) => {
   if (!existing) return res.status(404).json({ error: "Product not found" });
 
   // Soft delete
+  if (existing.batchTracked && existing.currentStock > 0) return res.status(409).json({ error: "Clear remaining batches before archiving this product." });
   await prisma.product.update({ where: { id: req.params.id }, data: { isActive: false } });
   res.json({ message: "Product deactivated" });
 });

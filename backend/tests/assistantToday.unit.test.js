@@ -256,7 +256,7 @@ test("Ask scopes expiry and scheduled expense queries to the current shop withou
   const scopes = [];
   let scheduleQueries = 0;
   const loader = loadWithMocks({ prisma: {
-    $queryRawUnsafe: async (_query, shopId) => { scopes.push(shopId); return [{ matchingCount: 1, expiryTracked: 3, missingDates: 2, neverExpiresCount: 1, updatedAt: new Date() }]; },
+    $queryRaw: async (_template, _expiryFilter, shopId) => { scopes.push(shopId); return [{ matchingCount: 1, missingDates: 2, neverExpiresCount: 1, updatedAt: new Date() }]; },
     product: { findMany: async (query) => { scopes.push(query.where.shopId); return [{ name: "Milk", expiryDate: new Date("2026-11-10T12:00:00Z") }]; } },
     recurringExpense: { findMany: async (query) => { scheduleQueries += 1; scopes.push(query.where.shopId); return [{ title: "Wifi", amount: 49000, nextDueAt: new Date("2026-11-10T12:00:00Z") }]; } },
   } });

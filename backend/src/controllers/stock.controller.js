@@ -197,6 +197,7 @@ const history = asyncHandler(async (req, res) => {
       { note: { contains: search, mode: "insensitive" } },
       { product: { is: { name: { contains: search, mode: "insensitive" } } } },
       { product: { is: { sku: { contains: search, mode: "insensitive" } } } },
+      { stockBatch: { is: { code: { contains: search, mode: "insensitive" } } } },
     ] }];
   }
 
@@ -205,6 +206,7 @@ const history = asyncHandler(async (req, res) => {
       where,
       include: {
         product: { select: { id: true, name: true, sku: true, unit: true, currentStock: true } },
+        stockBatch: { select: { id: true, code: true, expiryDate: true, remainingQuantity: true } },
         supplierCreditLine: { select: { supplierCredit: { select: { id: true, kind: true, stockReceiptId: true, reversalOfId: true, reversal: { select: { id: true } } } } } },
         saleReturnItem: { select: { saleReturn: { select: { shopId: true, reversal: { select: { id: true } }, sale: { select: { receiptNumber: true } } } } } },
         saleReturnReversalItem: { select: { saleReturnItem: { select: { saleReturn: { select: { shopId: true, sale: { select: { receiptNumber: true } } } } } } } },

@@ -30,6 +30,7 @@ function loadController(prismaMock, { staff = false } = {}) {
 
 function emptyPrisma(referrals = []) {
   return {
+    $queryRaw: async () => [],
     shop: { findUnique: async () => ({ id: "branch-1", plan: "BASIC", isActive: true }) },
     product: { findMany: async () => [] },
     debt: { findMany: async () => [] },
@@ -85,4 +86,19 @@ test("staff do not receive owner referral reward alerts", async () => {
 
   assert.equal(queriedReferrals, false);
   assert.equal(res.payload.items.some((item) => item.type === "REFERRAL_REWARD"), false);
+});
+
+test("read-only stock staff receive branch-scoped expiry alerts, ordinary sales staff do not", async () => {
+  let branch;
+  const prisma = emptyPrisma();
+  prisma.$queryRaw = async (_template, _expired, _soon, shopId) => { branch = shopId; return [{ expired: 1, expiringSoon: 2 }]; };
+  const list = loadController(prisma, { staff: true });
+  const user = { userId: "staff-user", staffId: "staff-1", role: "MERCHANT", permissions: { canViewStock: true } };
+  const res = response();
+  await list({ user }, res, (error) => { throw error; });
+  assert.equal(branch, "branch-1");
+  assert.deepEqual(res.payload.items.map(({ href }) => href), ["/inventory?expiryStatus=EXPIRED", "/inventory?expiryStatus=EXPIRING_SOON"]);
+  const salesOnly = response();
+  await list({ user: { ...user, permissions: { canSell: true } } }, salesOnly, (error) => { throw error; });
+  assert.equal(salesOnly.payload.items.length, 0);
 });

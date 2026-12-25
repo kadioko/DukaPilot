@@ -18,7 +18,7 @@ async function getShop(user) {
 function orderInclude() {
   return {
     supplier: { select: { id: true, name: true, phone: true } },
-    items: { include: { product: { select: { id: true, name: true, unit: true } } } },
+    items: { include: { product: { select: { id: true, name: true, unit: true, batchTracked: true } } } },
   };
 }
 
@@ -182,7 +182,7 @@ const get = asyncHandler(async (req, res) => {
     include: {
       supplier: { select: { id: true, name: true, phone: true } },
       items: {
-        include: { product: { select: { id: true, name: true, unit: true, buyingPrice: true } } },
+        include: { product: { select: { id: true, name: true, unit: true, buyingPrice: true, batchTracked: true } } },
       },
     },
   });

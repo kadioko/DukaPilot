@@ -193,6 +193,16 @@ app.use("/api", (req, res) => {
   res.status(404).json({ error: "API route not found" });
 });
 
+const { isBatchGuardError } = require("./lib/stockBatches");
+const { getRequestLanguage } = require("./lib/requestLanguage");
+app.use((err, req, res, next) => {
+  const guard = isBatchGuardError(err);
+  if (!guard && err.code !== "BATCH_STOCK_CONFLICT") return next(err);
+  res.status(409).json({ code: "BATCH_STOCK_CONFLICT", error: !guard && getRequestLanguage(req) !== "sw" ? err.message : getRequestLanguage(req) === "sw"
+    ? "Bidhaa hii inafuatiliwa kwa mafungu. Tumia upokeaji, mauzo au marekebisho yanayochagua fungu."
+    : "This product is batch-tracked. Use batch-aware receiving, sales or inventory write-off instead." });
+});
+
 if (Sentry.setupExpressErrorHandler) Sentry.setupExpressErrorHandler(app);
 
 app.use((err, req, res, next) => {

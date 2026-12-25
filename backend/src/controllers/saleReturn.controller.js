@@ -5,6 +5,7 @@ const { findOpenCashSession } = require("../lib/cashSession");
 const { invalidateDashboardHistory } = require("../services/dashboard-cache.service");
 const { applyCropHarvestReturn, reverseCropHarvestReturn } = require("../lib/cropHarvestSales");
 const { recordAutomaticCashEvent } = require("../services/cashHolding.service");
+const { batchConflict, changeBatch, dayDate } = require("../lib/stockBatches");
 
 const REFUND_METHODS = new Set(["CASH", "MPESA", "TIGOPESA", "AIRTEL_MONEY", "HALOPESA", "BANK"]);
 
@@ -100,7 +101,7 @@ const create = asyncHandler(async (req, res) => {
       where: { id: req.params.id, shopId },
       include: {
         debt: true,
-        items: { include: { product: { select: { id: true, name: true, unit: true } }, farmAnimalEvent: { select: { id: true } } } },
+        items: { include: { product: { select: { id: true, name: true, unit: true, batchTracked: true } }, stockBatch: { select: { expiryDate: true } }, farmAnimalEvent: { select: { id: true } } } },
       },
     });
     if (!sale) throw Object.assign(new Error("Sale not found"), { status: 404 });
@@ -118,6 +119,9 @@ const create = asyncHandler(async (req, res) => {
       }
       if (requestItem.quantity > item.quantity - item.returnedQuantity) {
         throw Object.assign(new Error(`Return quantity exceeds the remaining quantity for ${item.product?.name || item.name || "this item"}`), { status: 409 });
+      }
+      if (requestItem.restockQuantity && (item.stockBatch?.expiryDate < dayDate() || (item.product?.batchTracked && !item.stockBatchId))) {
+        throw batchConflict("An expired or untraceable batch cannot be restocked. Record these units as a write-off.");
       }
       const lineAmount = returnedLineValue(item, requestItem.quantity);
       if (!Number.isSafeInteger(lineAmount) || lineAmount > 2147483647) throw Object.assign(new Error("Return value is too large"), { status: 400 });
@@ -176,8 +180,9 @@ const create = asyncHandler(async (req, res) => {
       if (line.item.productId && line.restockQuantity > 0) {
         const updatedProduct = await tx.product.updateMany({ where: { id: line.item.productId, shopId }, data: { currentStock: { increment: line.restockQuantity } } });
         if (updatedProduct.count !== 1) throw Object.assign(new Error("Could not restore the returned product to stock"), { status: 409 });
+        if (line.item.stockBatchId) await changeBatch(tx, line.item.productId, line.item.stockBatchId, line.restockQuantity, line.restockQuantity * line.item.buyingPrice);
         await tx.stockMovement.create({
-          data: { type: "IN", quantity: line.restockQuantity, note: `Customer return for sale ${sale.receiptNumber || sale.id}: ${payload.reason}`, productId: line.item.productId, saleReturnItemId: returnItemId },
+          data: { type: "IN", quantity: line.restockQuantity, note: `Customer return for sale ${sale.receiptNumber || sale.id}: ${payload.reason}`, productId: line.item.productId, saleReturnItemId: returnItemId, ...(line.item.stockBatchId ? { stockBatchId: line.item.stockBatchId } : {}) },
         });
       }
       await applyCropHarvestReturn(tx, {
@@ -246,7 +251,7 @@ const reverse = asyncHandler(async (req, res) => {
             include: {
               saleItem: {
                 select: {
-                  id: true, saleId: true, productId: true, returnedQuantity: true,
+                  id: true, saleId: true, productId: true, returnedQuantity: true, stockBatchId: true,
                   farmAnimalEvent: { select: { groupId: true, group: { select: { isActive: true, shopId: true } } } },
                 },
               },
@@ -329,12 +334,21 @@ const reverse = asyncHandler(async (req, res) => {
             data: { currentStock: { decrement: item.restockQuantity } },
           });
           if (changedProduct.count !== 1) throw Object.assign(new Error("There is not enough stock on hand to reverse this return. Reconcile the stock movement first."), { status: 409 });
+          if (item.saleItem.stockBatchId) {
+            const batch = await tx.stockBatch.findFirst({ where: { id: item.saleItem.stockBatchId, productId } });
+            const lower = batch?.remainingQuantity ? Math.floor(batch.remainingCost / batch.remainingQuantity) : -1;
+            const higherCount = batch?.remainingQuantity ? batch.remainingCost % batch.remainingQuantity : 0;
+            const available = item.buyingPrice === lower ? batch.remainingQuantity - higherCount : item.buyingPrice === lower + 1 ? higherCount : 0;
+            if (available < item.restockQuantity) throw batchConflict("The restored units in this batch have already been used. The return cannot be reversed.");
+            await changeBatch(tx, productId, item.saleItem.stockBatchId, -item.restockQuantity, -item.restockQuantity * item.buyingPrice);
+          }
           await tx.stockMovement.create({
             data: {
               type: "OUT", quantity: item.restockQuantity,
               note: `Reversal of customer return for sale ${original.sale.receiptNumber || original.saleId}: ${payload.reason}`,
               productId,
               saleReturnReversalItemId: reversalItem.id,
+              ...(item.saleItem.stockBatchId ? { stockBatchId: item.saleItem.stockBatchId } : {}),
             },
           });
         }
