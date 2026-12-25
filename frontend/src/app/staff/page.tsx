@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/layout/AppShell";
-import { api, isNetworkError } from "@/lib/api";
+import { api, ApiError, isNetworkError } from "@/lib/api";
 import { useLang } from "@/lib/i18n";
 
 interface StaffMember {
@@ -57,7 +57,10 @@ export default function StaffPage() {
   const [form, setForm] = useState({ name: "", phone: "", role: "CASHIER", pin: "", canRecordExpenses: false, canManageExpenseSchedules: false, canManageFarm: false, canUseAssistant: false });
   const [accessPreset, setAccessPreset] = useState<"role" | "stock" | "prices">("role");
   const [actionError, setActionError] = useState("");
+  const [addFeedback, setAddFeedback] = useState<{ message: string; error: boolean } | null>(null);
+  const [addingStaff, setAddingStaff] = useState(false);
   const [savingStaffAction, setSavingStaffAction] = useState(false);
+  const addStaffLock = useRef(false);
   const staffActionLock = useRef(false);
 
   async function load() {
@@ -75,7 +78,7 @@ export default function StaffPage() {
 
   async function addStaff(event: React.FormEvent) {
     event.preventDefault();
-    if (basicLimitReached) return;
+    if (basicLimitReached || addStaffLock.current) return;
     const viewOnly = accessPreset === "role" ? {} : {
       canSell: false, canManageStock: false, canCorrectStock: false, canManageFarm: false,
       canManageStaff: false, canViewReports: false, canRecordExpenses: false, canManageExpenseSchedules: false, canManageCashSessions: false, canUseAssistant: false,
@@ -84,10 +87,33 @@ export default function StaffPage() {
       canConvertQuotations: false, canRecordQuotationPayments: false, canArchiveQuotations: false, canDeleteQuotationDrafts: false,
       canViewStock: accessPreset === "stock", canViewSalePrices: accessPreset === "prices",
     };
-    await api.post("/staff", { ...form, ...viewOnly, ...(accessPreset === "role" ? {} : { role: "CASHIER" }) }, lang);
-    setForm({ name: "", phone: "", role: "CASHIER", pin: "", canRecordExpenses: false, canManageExpenseSchedules: false, canManageFarm: false, canUseAssistant: false });
-    setAccessPreset("role");
-    await load();
+    addStaffLock.current = true;
+    setAddingStaff(true);
+    setAddFeedback(null);
+    try {
+      await api.post("/staff", { ...form, ...viewOnly, ...(accessPreset === "role" ? {} : { role: "CASHIER" }) }, lang);
+      setForm({ name: "", phone: "", role: "CASHIER", pin: "", canRecordExpenses: false, canManageExpenseSchedules: false, canManageFarm: false, canUseAssistant: false });
+      setAccessPreset("role");
+      setAddFeedback({ message: lang === "sw" ? "Mfanyakazi ameongezwa." : "Staff member added.", error: false });
+      await load().catch(() => setAddFeedback({
+        message: lang === "sw" ? "Mfanyakazi ameongezwa. Sasisha ukurasa ili kuona orodha mpya." : "Staff member added. Refresh the page to see the updated list.", error: false,
+      }));
+    } catch (error) {
+      let message = error instanceof Error ? error.message : (lang === "sw" ? "Imeshindikana kuongeza mfanyakazi." : "Could not add staff member.");
+      if (error instanceof ApiError && (error.code === "STAFF_PHONE_IN_USE" || (error.status === 409 && error.message === "This phone number already belongs to another DukaPilot login"))) {
+        message = lang === "sw"
+          ? "Namba hii tayari inatumika kuingia DukaPilot. Tumia namba tofauti kwa mfanyakazi huyu."
+          : "This number is already used for a DukaPilot login. Enter a different phone number for this staff member.";
+      } else if (error instanceof ApiError && error.code === "BASIC_STAFF_LIMIT") {
+        message = lang === "sw" ? "Basic inaruhusu mfanyakazi mmoja aliye hai. Zima akaunti ya mfanyakazi wa sasa au chagua Pro." : "Basic allows one active staff member. Deactivate the current staff member or upgrade to Pro.";
+      } else if (isNetworkError(error) || (error instanceof ApiError && error.failureType === "INVALID_RESPONSE")) {
+        message = lang === "sw" ? "Hatukuweza kuthibitisha kama mfanyakazi ameongezwa. Sasisha ukurasa na kagua orodha kabla ya kujaribu tena." : "We couldn't confirm whether the staff member was added. Refresh the page and check the staff list before trying again.";
+      }
+      setAddFeedback({ message, error: true });
+    } finally {
+      addStaffLock.current = false;
+      setAddingStaff(false);
+    }
   }
 
   async function togglePermission(member: StaffMember, field: keyof Pick<StaffMember, "canSell" | "canManageStock" | "canViewStock" | "canViewSalePrices" | "canCorrectStock" | "canManageFarm" | "canManageStaff" | "canViewReports" | "canRecordExpenses" | "canManageExpenseSchedules" | "canManageCashSessions" | "canUseAssistant" | "canViewQuotations" | "canCreateQuotations" | "canEditSentQuotations" | "canViewQuotationCosts" | "canApproveQuotationDiscounts" | "canSendQuotations" | "canAcceptQuotations" | "canConvertQuotations" | "canRecordQuotationPayments" | "canArchiveQuotations" | "canDeleteQuotationDrafts" | "isActive">) {
@@ -200,9 +226,10 @@ export default function StaffPage() {
           {proAssistantAvailable && <label className="flex min-h-10 items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 text-xs font-medium text-violet-950"><input type="checkbox" checked={form.canUseAssistant} onChange={(e) => setForm({ ...form, canUseAssistant: e.target.checked })} />{lang === "sw" ? "Anaweza kutumia AI" : "Can use AI"}</label>}
           <p className="text-xs leading-5 text-gray-500 md:col-span-6">{lang === "sw" ? "Ratiba zinahitaji ruhusa ya Kurekodi matumizi pamoja na ruhusa tofauti ya Kusimamia ratiba. Hii haimpi staff ruhusa ya Ripoti au kuona faida." : "Schedules require both Record expenses and this separate permission. It does not grant Reports or profit access."}</p>
           </>}
-          <button disabled={basicLimitReached} title={basicLimitReached ? (lang === "sw" ? "Basic ina staff 1 active" : "Basic includes 1 active staff member") : undefined} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:bg-gray-400">
-            {lang === "sw" ? "Ongeza" : "Add"}
+          <button disabled={basicLimitReached || addingStaff} title={basicLimitReached ? (lang === "sw" ? "Basic ina staff 1 active" : "Basic includes 1 active staff member") : undefined} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:bg-gray-400">
+            {addingStaff ? (lang === "sw" ? "Inaongeza..." : "Adding...") : (lang === "sw" ? "Ongeza" : "Add")}
           </button>
+          {addFeedback && <p role={addFeedback.error ? "alert" : "status"} className={`rounded-md border px-3 py-2 text-sm md:col-span-6 ${addFeedback.error ? "border-red-200 bg-red-50 text-red-800" : "border-brand-200 bg-brand-50 text-brand-800"}`}>{addFeedback.message}</p>}
         </form>
         <p className="-mt-3 text-xs text-gray-500">{basicLimitReached ? (lang === "sw" ? "Zima staff active ili kuongeza mwingine kwenye Basic." : "Deactivate the active staff member to add another on Basic.") : (lang === "sw" ? "PIN ikiachwa wazi, staff ataingia kwa 1234 na anaweza kuibadilisha kwenye Settings baada ya kuingia." : "When the PIN is blank, the staff member logs in with 1234 and can change it in Settings after signing in.")}{proAssistantAvailable ? (lang === "sw" ? " AI haiongezi ruhusa za fedha: cashier haoni faida, madeni, kiasi cha mauzo au matumizi." : " AI never adds financial access: a cashier cannot see profit, debts, sales amounts, or expenses.") : ""}</p>
 

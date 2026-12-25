@@ -35,6 +35,24 @@ test("new staff with a phone receive the default 1234 PIN and canonical Tanzania
   assert.equal(created.canManageCashSessions, false);
 });
 
+test("an owner login phone cannot be reused to create a staff login", async () => {
+  let createCalled = false;
+  require.cache[prismaPath] = { id: prismaPath, filename: prismaPath, loaded: true, exports: {
+    shop: { findUnique: async () => ({ id: "shop-1" }) },
+    user: { findFirst: async ({ where }) => where.phone.in.includes("+255700000101") ? { id: "owner-1" } : null },
+    staffMember: { findFirst: async () => null, create: async () => { createCalled = true; } },
+  } };
+  delete require.cache[shopAccessPath];
+  delete require.cache[controllerPath];
+  const controller = require(controllerPath);
+  const res = response();
+  await controller.create({ user: { userId: "owner-1" }, body: { name: "Test cashier", phone: "0700000101", role: "CASHIER" } }, res);
+
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.payload.code, "STAFF_PHONE_IN_USE");
+  assert.equal(createCalled, false);
+});
+
 test("scheduled expense access is opt-in and is revoked when expense recording is removed", async () => {
   let updated;
   const existing = {

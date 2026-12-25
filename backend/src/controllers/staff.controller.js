@@ -129,7 +129,10 @@ const create = asyncHandler(async (req, res) => {
   if (!phone) return res.status(400).json({ error: "Staff phone is required for login" });
   if (!ROLES.has(role)) return res.status(400).json({ error: "Invalid staff role" });
   if (!validatePin(pin)) return res.status(400).json({ error: "Staff PIN must be 4 to 8 digits" });
-  if (await phoneConflict(phone)) return res.status(409).json({ error: "This phone number already belongs to another DukaPilot login" });
+  if (await phoneConflict(phone)) return res.status(409).json({
+    error: "This phone number already belongs to another DukaPilot login",
+    code: "STAFF_PHONE_IN_USE",
+  });
   if (await basicStaffLimitReached(billingShopId)) return basicStaffLimitError(res);
   if (req.body.canUseAssistant === true && !(await proAssistantAvailable(billingShopId))) {
     return res.status(403).json({ error: "Staff AI access is available on an active Pro plan.", code: "PLAN_UPGRADE_REQUIRED" });
