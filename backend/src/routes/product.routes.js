@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const ctrl = require("../controllers/product.controller");
 const batches = require("../controllers/stockBatch.controller");
+const designs = require("../controllers/productDesign.controller");
 const { authenticate, requireRole, requirePermission, requireAnyPermission } = require("../middleware/auth");
 const { requireActiveSubscription } = require("../middleware/subscription");
 const { productCreateValidation, productListValidation, productUpdateValidation } = require("../middleware/validation");
@@ -14,6 +15,10 @@ router.get("/", requireAnyPermission("canManageStock", "canViewStock", "canSell"
 router.get("/summary", requireAnyPermission("canManageStock", "canViewStock", "canSell"), ctrl.getSummary);
 router.get("/low-stock", requireAnyPermission("canManageStock", "canViewStock"), ctrl.getLowStock);
 router.get("/prices", requireAnyPermission("canSell", "canViewSalePrices"), ctrl.listPrices);
+router.get("/designs", designs.list);
+router.get("/designs/:designId/options", requirePermission("canSell"), designs.options);
+router.post("/designs", designs.create);
+router.patch("/designs/:designId", designs.update);
 router.get("/:id", requireAnyPermission("canManageStock", "canSell"), ctrl.get);
 router.post("/", requirePermission("canManageStock"), productCreateValidation, ctrl.create);
 router.use(requirePermission("canManageStock"));

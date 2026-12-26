@@ -27,7 +27,7 @@ const enable = ownerAction(async (req, res) => {
   const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} AND "shopId" = ${shopId} FOR UPDATE`;
     const product = await tx.product.findFirst({ where: { id: productId, shopId, isActive: true },
-      select: { batchTracked: true, currentStock: true, isInternalUse: true, doesNotExpire: true,
+      select: { batchTracked: true, currentStock: true, isInternalUse: true, doesNotExpire: true, variantGroupId: true,
         _count: { select: { cropHarvestBatches: true, farmProductionOutputs: true, farmPackOutputs: true, foodRecipeOutputs: true } },
         livestockGroup: { select: { id: true } },
         customerOrderItems: { where: { order: { status: { in: ["PENDING", "CONFIRMED", "OUT_FOR_DELIVERY"] }, convertedSale: null } }, select: { id: true }, take: 1 },
@@ -37,7 +37,7 @@ const enable = ownerAction(async (req, res) => {
     if (product.batchTracked) return { reused: true };
     if (product.currentStock !== expectedStock) throw batchConflict("Stock changed. Refresh inventory and recount the batches.");
     if (product.customerOrderItems.length) throw batchConflict("Complete or cancel open customer orders for this product before enabling batch tracking.");
-    if (product.isInternalUse || product.doesNotExpire || product.livestockGroup || Object.values(product._count).some(Boolean)) {
+    if (product.isInternalUse || product.doesNotExpire || product.variantGroupId || product.livestockGroup || Object.values(product._count).some(Boolean)) {
       throw batchConflict("Batch tracking is only available on expiring sale products not produced through the kitchen or farm workflows.");
     }
     await tx.product.update({ where: { id: productId }, data: { batchTracked: true, expiryDate: null } });

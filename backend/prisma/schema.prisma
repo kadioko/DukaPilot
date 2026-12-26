@@ -340,6 +340,8 @@ model Shop {
   allowVariableSalePrices        Boolean                         @default(false)
   productNameCase                String                          @default("ORIGINAL")
   allowUsdPurchaseCosts          Boolean                         @default(false)
+  productVariantsEnabled         Boolean                         @default(false)
+  productDesigns                 ProductDesign[]
   externalAiEnabled              Boolean                         @default(false)
   externalAiConsentAt            DateTime?
   externalAiConsentVersion        String?
@@ -1029,6 +1031,22 @@ model QuotationReminder {
   @@map("quotation_reminders")
 }
 
+model ProductDesign {
+  id           String    @id @default(cuid())
+  shopId       String
+  shop         Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name         String
+  sellingPrice Int
+  requestKey   String
+  requestHash  String
+  products     Product[]
+
+  @@unique([id, shopId, sellingPrice])
+  @@unique([shopId, requestKey])
+  @@index([shopId, name, id])
+  @@map("product_designs")
+}
+
 model Product {
   outgoingTransfers        BranchTransfer[]        @relation("TransferSourceProduct")
   incomingTransfers        BranchTransfer[]        @relation("TransferTargetProduct")
@@ -1049,6 +1067,10 @@ model Product {
   buyingPrice              Int
   sellingPrice             Int
   promotionPrice           Int?
+  variantGroupId           String?
+  variantSize              String?
+  variantColour            String?
+  variantGroup             ProductDesign?          @relation(fields: [variantGroupId, shopId, sellingPrice], references: [id, shopId, sellingPrice], onDelete: NoAction, onUpdate: Cascade)
   promotionStartsAt        DateTime?
   promotionEndsAt          DateTime?
   wholesalePrice           Int?
@@ -1087,6 +1109,7 @@ model Product {
   cropInputUsages          CropInputUsage[]        @relation("CropInputProduct")
   cropHarvestBatches       CropHarvestBatch[]      @relation("CropHarvestOutput")
   livestockGroup           FarmGroup?              @relation("FarmGroupLiveProduct")
+  @@unique([variantGroupId, variantSize, variantColour])
   createdAt                DateTime                @default(now())
   updatedAt                DateTime                @updatedAt
 

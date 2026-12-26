@@ -11,6 +11,7 @@ router.patch("/menu", requirePermission("canManageStaff"), requireActiveSubscrip
 router.patch("/sale-pricing", requirePermission("canManageStaff"), requireActiveSubscription, updateSalePricing);
 router.patch("/product-name-case", requireActiveSubscription, updateProductNameCase);
 router.patch("/purchase-currency", requireActiveSubscription, updateUsdPurchaseCosts);
+router.patch("/product-variants", requireActiveSubscription, require("../controllers/productDesign.controller").updateSetting);
 router.patch("/external-ai", updateExternalAiConsent);
 router.patch("/language", updateLanguage);
 router.patch("/pin", requireActiveSubscription, changePin);

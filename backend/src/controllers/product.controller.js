@@ -346,7 +346,7 @@ const list = asyncHandler(async (req, res) => {
   // filter scanned an entire catalogue and got slower with every new product.
   const productsQuery = {
     where,
-    include: { supplier: { select: { id: true, name: true, phone: true } } },
+    include: { supplier: { select: { id: true, name: true, phone: true } }, variantGroup: { select: { name: true } } },
     orderBy: { name: "asc" },
   };
   let products;
@@ -608,6 +608,11 @@ const getSummary = asyncHandler(async (req, res) => {
 const update = asyncHandler(async (req, res) => {
   const shopId = await getShopIdForUser(req.user);
   const existing = await prisma.product.findFirst({ where: { id: req.params.id, shopId } });
+  if (existing?.variantGroupId && ((req.body.sellingPrice !== undefined && Number(req.body.sellingPrice) !== existing.sellingPrice) ||
+      (req.body.name !== undefined && req.body.name !== existing.name) || req.body.isInternalUse === true ||
+      req.body.wholesalePrice != null || req.body.wholesaleMinQty != null || req.body.promotionPrice != null)) {
+    return res.status(409).json({ error: "A size shares its design's name and selling price. Edit the price under Product designs." });
+  }
   if (!existing) return res.status(404).json({ error: "Product not found" });
   if (existing.batchTracked && (req.body.doesNotExpire === true || req.body.isInternalUse === true || req.body.expiryDate || (req.body.unit && req.body.unit !== existing.unit))) {
     return res.status(409).json({ error: "A batch-tracked product uses batch expiry dates and must keep its selling unit." });
@@ -693,7 +698,7 @@ const update = asyncHandler(async (req, res) => {
       ...(sku !== undefined && { sku }),
       ...(unit !== undefined && { unit: nextUnit }),
       ...(buyingPrice !== undefined && { buyingPrice: Number(buyingPrice) }),
-      ...(sellingPrice !== undefined && { sellingPrice: nextSellingPrice }),
+      ...(sellingPrice !== undefined && !existing.variantGroupId && { sellingPrice: nextSellingPrice }),
       ...promotion.data,
       ...(wholesalePrice !== undefined && { wholesalePrice: nextWholesalePrice }),
       ...(wholesaleMinQty !== undefined && { wholesaleMinQty: wholesaleMinQty === null || wholesaleMinQty === "" ? null : Number(wholesaleMinQty) }),

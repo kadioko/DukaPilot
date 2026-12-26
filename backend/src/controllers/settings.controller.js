@@ -71,8 +71,9 @@ const getSettings = asyncHandler(async (req, res) => {
   }
   if (user.shop) {
     const businessShopId = await getBillingShopIdForUser(req.user);
-    const business = await prisma.shop.findUnique({ where: { id: businessShopId }, select: { allowVariableSalePrices: true, allowUsdPurchaseCosts: true } });
+    const business = await prisma.shop.findUnique({ where: { id: businessShopId }, select: { allowVariableSalePrices: true, allowUsdPurchaseCosts: true, productVariantsEnabled: true } });
     user.shop.allowVariableSalePrices = business?.allowVariableSalePrices === true;
+    user.shop.productVariantsEnabled = business?.productVariantsEnabled === true;
     user.shop.allowUsdPurchaseCosts = business?.allowUsdPurchaseCosts === true;
   }
   user.externalAi = await externalAiSettings(req.user);
