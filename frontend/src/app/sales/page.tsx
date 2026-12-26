@@ -17,6 +17,10 @@ import BatchPickFields from "@/components/sales/BatchPickFields";
 import { availableBatches, batchExpired, batchLabel, sellableUnits, validBatchPicks, type BatchAvailability, type BatchPick, type StockBatchView } from "@/lib/stockBatches";
 
 interface Product extends BatchAvailability {
+  variantGroupId?: string | null;
+  variantGroup?: { name: string } | null;
+  variantSize?: string | null;
+  variantColour?: string | null;
   id: string;
   serviceId?: string;
   name: string;
@@ -220,6 +224,10 @@ function SalesContent() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [barcodeSettings, setBarcodeSettings] = useState({ barcodeScanningEnabled: true, bluetoothScannerEnabled: true, barcodeAutoFocus: true, barcodeSuccessSound: true, barcodeVibrate: true, barcodeAutoAddToCart: true });
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
+  const [variantDesign, setVariantDesign] = useState<string | null>(null);
+  const [variantItems, setVariantItems] = useState<Product[] | null>(null);
+  const [variantError, setVariantError] = useState("");
+  const variantRequest = useRef(0);
   const [completedSale, setCompletedSale] = useState<SaleRecord | null>(null);
   const [completedChange, setCompletedChange] = useState<number | null>(null);
   const [restockProduct, setRestockProduct] = useState<Product | null>(null);
@@ -550,7 +558,26 @@ function SalesContent() {
 
   const hiddenOutOfStock = products.filter((p) => p.currentStock <= 0).length;
   const hiddenExpired = products.filter((p) => p.currentStock > 0 && isExpired(p)).length;
-  const filtered = [...services, ...products];
+  const seenDesigns = new Set<string>();
+  const filtered = [...services, ...products].filter((product) => {
+    if (!product.variantGroupId || !product.variantGroup) return true;
+    if (seenDesigns.has(product.variantGroupId)) return false;
+    seenDesigns.add(product.variantGroupId);
+    return true;
+  });
+
+  async function pickDesign(id: string) {
+    const request = ++variantRequest.current;
+    setVariantDesign(id);
+    setVariantItems(null);
+    setVariantError("");
+    try {
+      const data = await api.get<{ products: Product[] }>(`/products/designs/${id}/options`, lang);
+      if (request === variantRequest.current) setVariantItems(data.products);
+    } catch (cause) {
+      if (request === variantRequest.current) setVariantError(cause instanceof Error ? cause.message : (lang === "sw" ? "Imeshindikana kupata saizi." : "Could not load sizes."));
+    }
+  }
 
   function defaultPriceFor(product: Product): number {
     if (saleMode === "WHOLESALE" && product.wholesalePrice != null) {
@@ -1206,6 +1233,21 @@ function SalesContent() {
               {serviceError && <div role="alert" className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><span>{serviceError}</span><button onClick={refreshProducts} className="font-semibold underline">{lang === "sw" ? "Jaribu tena" : "Retry"}</button></div>}
               <div className="grid grid-cols-2 gap-2 max-h-[50vh] overflow-y-auto pb-2 sm:grid-cols-3 lg:max-h-[60vh] lg:grid-cols-2">
                 {filtered.map((p) => {
+                  if (p.variantGroupId && p.variantGroup) {
+                    const designId = p.variantGroupId;
+                    return <div key={designId} className="space-y-2 rounded-lg border border-gray-200 bg-white p-3">
+                      <button type="button" aria-expanded={variantDesign === designId} className="min-h-11 w-full text-left text-sm font-semibold" onClick={() => { if (variantDesign === designId) setVariantDesign(null); else void pickDesign(designId); }}>
+                        <span className="product-name block break-words">{p.variantGroup.name}</span>
+                        <span className="block text-brand-700">{formatTZS(defaultPriceFor(p))}</span>
+                        <span className="block text-xs text-gray-600">{lang === "sw" ? "Chagua saizi" : "Choose size"}</span>
+                      </button>
+                      {variantDesign === designId && (variantError ? <button className="text-left text-xs text-red-700 underline" type="button" onClick={() => void pickDesign(designId)}>{variantError} · {lang === "sw" ? "Jaribu tena" : "Retry"}</button>
+                        : variantItems ? (variantItems.length ? variantItems.map((item) => <button key={item.id} type="button" className="block min-h-10 w-full rounded-md border border-gray-200 px-2 text-left text-sm disabled:opacity-50" disabled={cartStock(item) <= (cart.find((line) => line.product.id === item.id)?.quantity ?? 0) || isExpired(item)} onClick={() => { addToCart(item); setVariantDesign(null); }}>
+                          {item.variantSize}{item.variantColour ? ` / ${item.variantColour}` : ""} · {cartStock(item)}
+                        </button>) : <p className="text-xs text-gray-500">{lang === "sw" ? "Hakuna saizi." : "No active sizes."}</p>)
+                        : <p role="status" className="text-xs text-gray-500">{lang === "sw" ? "Inapakia saizi..." : "Loading sizes..."}</p>)}
+                    </div>;
+                  }
                   const inCart = cart.find((i) => i.product.id === p.id);
                   const expired = isExpired(p);
                   const outOfStock = !p.serviceId && p.currentStock <= 0;

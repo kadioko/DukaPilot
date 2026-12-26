@@ -16,7 +16,9 @@ The shop-wide switch controls whether the public catalog and ordering are availa
 
 When adding or editing a product, leave **Show this product in the public catalog** on to list it to customers. Turn it off to keep the product out of the public catalog while retaining it in internal inventory and POS workflows. Owners can also use **Inventory > product actions > Hide from catalog** for a quick change. Hidden products cannot be ordered through an already-open catalog page.
 
-Visibility is separate from stock and product activation. Public listings still omit inactive and out-of-stock products. New products default to visible to preserve the previous catalog behavior; review visibility before sharing a newly prepared catalog.
+Visibility is separate from stock and product activation. Public listings omit inactive, out-of-stock, internal-use, and [batch-tracked products](./PURCHASE_CURRENCY_AND_BATCH_INTAKE.md). Batch-tracked products are sold through POS only. New ordinary products default to visible; review visibility before sharing a newly prepared catalog.
+
+Products grouped by size or colour in Inventory still appear as individual listings if published. Newly created sizes start hidden. The public catalog does not group them into selectable variants; enable visibility for the individual items you want to publish. See [Mobile and Retail Setup](./MOBILE_AND_RETAIL_SETUP.md#track-shoes-by-size-and-colour).
 
 ## Scheduled retail offers
 
@@ -30,5 +32,5 @@ published or promoted. For full rules, see
 ## Troubleshooting
 
 - If the link says the shop is unavailable, confirm the shop is published, active, and on an active trial or subscription.
-- If a product is missing, check its catalog visibility, active status, and available stock.
+- If a product is missing, check its catalog visibility, active status, available stock, and whether it is marked internal-use or batch-tracked.
 - Changes take effect on the next catalog request; a customer may need to refresh an already-open page.

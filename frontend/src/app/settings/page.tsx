@@ -26,6 +26,7 @@ interface UserSettings {
     allowVariableSalePrices?: boolean;
     productNameCase?: "ORIGINAL" | "UPPERCASE" | "LOWERCASE";
     allowUsdPurchaseCosts?: boolean;
+    productVariantsEnabled?: boolean;
     hiddenMenuItems?: string[];
   };
 }
@@ -75,6 +76,27 @@ function SuccessBanner({ msg }: { msg: string }) {
       {msg}
     </div>
   );
+}
+
+function ProductVariantsToggle({ enabled, lang, onSaved }: { enabled: boolean; lang: ReturnType<typeof useLang>; onSaved: (enabled: boolean) => void }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  return <div className="space-y-2">
+    <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+      <input type="checkbox" checked={enabled} disabled={saving} onChange={async (event) => {
+        const next = event.target.checked;
+        setSaving(true);
+        setError("");
+        try {
+          const result = await api.patch<{ productVariantsEnabled: boolean }>("/settings/product-variants", { enabled: next }, lang);
+          onSaved(result.productVariantsEnabled);
+        } catch (cause) { setError(cause instanceof Error ? cause.message : (lang === "sw" ? "Imeshindikana kuhifadhi." : "Could not save the setting.")); }
+        finally { setSaving(false); }
+      }} />
+      {lang === "sw" ? "Ruhusu bidhaa zenye saizi au rangi tofauti" : "Enable sizes and colours"}
+    </label>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+  </div>;
 }
 
 export default function SettingsPage() {
@@ -426,6 +448,13 @@ export default function SettingsPage() {
               {lang === "sw" ? "Ruhusu gharama za manunuzi kwa USD" : "Allow USD purchase costs"}
             </label>
             {purchaseCurrencyError && <p role="alert" className="text-sm text-red-700">{purchaseCurrencyError}</p>}
+          </SectionCard>
+        )}
+        {settings?.role === "MERCHANT" && !settings.isStaff && settings.shop && (
+          <SectionCard title={lang === "sw" ? "Saizi na rangi za bidhaa" : "Product variants"} icon={<Tags className="h-4 w-4" />}>
+            <ProductVariantsToggle enabled={settings.shop.productVariantsEnabled === true} lang={lang} onSaved={(enabled) => {
+              setSettings((current) => current?.shop ? { ...current, shop: { ...current.shop, productVariantsEnabled: enabled } } : current);
+            }} />
           </SectionCard>
         )}
         {/* Shop Details — merchant only */}

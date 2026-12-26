@@ -37,8 +37,10 @@ import type { BarcodeType } from "@/components/labels/types";
 import { activePromotionPrice, toLocalDateTimeInput } from "@/lib/productPricing";
 import { batchExpired, sellableUnits, type BatchAvailability } from "@/lib/stockBatches";
 import { InventoryBatchPanel, OpenBatchForm } from "./InventoryBatchPanel";
+import ProductDesigns from "./ProductDesigns";
 
 interface Product extends BatchAvailability {
+  variantGroupId?: string | null;
   id: string;
   name: string;
   labelName?: string | null;
@@ -510,7 +512,7 @@ function InventoryContent() {
     try {
       const sharedBody = {
         name: form.name, labelName: form.labelName || null, sku: form.sku || undefined, generateSku: form.generateSku, unit: form.unit,
-        ...(canViewFinancials ? { buyingPrice: Number(form.buyingPrice) } : {}), sellingPrice: Number(form.sellingPrice || 0),
+        ...(canViewFinancials ? { buyingPrice: Number(form.buyingPrice) } : {}), ...(!editProduct?.variantGroupId ? { sellingPrice: Number(form.sellingPrice || 0) } : {}),
         wholesalePrice: form.wholesalePrice === "" ? null : Number(form.wholesalePrice),
         wholesaleMinQty: form.wholesaleMinQty === "" ? null : Number(form.wholesaleMinQty),
         ...(canManageCatalog ? {
@@ -897,6 +899,7 @@ function InventoryContent() {
           <div className="flex flex-wrap gap-2">{canManageCatalog && <a href="/settings#catalog-sharing" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-brand-200 bg-white px-3 py-2 text-sm font-semibold text-brand-700 hover:bg-brand-50"><Share2 className="h-4 w-4" /><span>{lang === "sw" ? "Shiriki orodha" : "Share catalog"}</span></a>}{canExportInventory && <button onClick={openCsvExport} aria-label={lang === "sw" ? "Pakua inventory CSV" : "Export inventory CSV"} title={lang === "sw" ? "Pakua inventory CSV" : "Export inventory CSV"} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 px-3 text-sm font-semibold text-gray-700 hover:border-brand-300 hover:text-brand-700"><FileDown className="h-4 w-4" /><span>{lang === "sw" ? "Pakua CSV" : "Export CSV"}</span></button>}{canViewFinancials && <button onClick={startStockCount} aria-label="Start stock count" className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-300 text-gray-600" title="Stock count"><ScanLine className="h-4 w-4" /></button>}{canViewFinancials && <button onClick={downloadCsvTemplate} aria-label={lang === "sw" ? "Pakua CSV template" : "Download CSV template"} title={lang === "sw" ? "Pakua CSV template" : "Download CSV template"} className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-300 text-gray-600 hover:text-brand-700"><Download className="h-4 w-4" /></button>}{canViewFinancials && <button onClick={() => { setCsvFile(null); setCsvErrors([]); setShowCsvImport(true); }} className="flex items-center gap-2 rounded-lg border border-brand-300 bg-white px-3 py-2 text-sm font-semibold text-brand-700 hover:bg-brand-50"><FileUp className="h-4 w-4" /><span className="hidden sm:inline">{lang === "sw" ? "Ingiza CSV" : "Import CSV"}</span></button>}{canViewFinancials && <button onClick={openAdd} aria-label={t("inventory.addProduct", lang)} className="flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"><Plus className="w-4 h-4" /><span className="hidden sm:inline">{t("inventory.addProduct", lang)}</span></button>}</div>
         </div>
 
+        {canManageCatalog && <ProductDesigns lang={lang} onSaved={() => { void fetchProducts(true); }} />}
         {canViewSellingPrices && <div className="mb-4 flex justify-end border-b border-gray-200 pb-3">
           <Link href="/inventory/services" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-gray-300 px-3 text-sm font-semibold text-brand-700"><Plus className="h-4 w-4" />{lang === "sw" ? "Huduma" : "Services"}</Link>
         </div>}
@@ -1207,10 +1210,10 @@ function InventoryContent() {
             </section>}
             <fieldset disabled={createPendingUncertain.current || Boolean(uncertainEdit)} className="m-0 min-w-0 space-y-3 border-0 p-0">
             <Field label={t("inventory.nameLabel", lang)}>
-              <input aria-label={t("inventory.nameLabel", lang)} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
+              <input disabled={Boolean(editProduct?.variantGroupId)} aria-label={t("inventory.nameLabel", lang)} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
                 className={INPUT} placeholder={t("inventory.namePlaceholder", lang)} />
             </Field>
-            {canManageCatalog && !editProduct?.batchTracked && <label className="flex items-start gap-3 border border-blue-200 bg-blue-50 p-3">
+            {canManageCatalog && !editProduct?.batchTracked && !editProduct?.variantGroupId && <label className="flex items-start gap-3 border border-blue-200 bg-blue-50 p-3">
               <input type="checkbox" checked={form.isInternalUse} onChange={(event) => setForm((current) => ({ ...current, isInternalUse: event.target.checked, isCatalogVisible: event.target.checked ? false : current.isCatalogVisible, ...(event.target.checked ? { promotionPrice: "", promotionStartsAt: "", promotionEndsAt: "" } : {}) }))} className="mt-0.5 h-5 w-5 border-blue-300 text-brand-600" />
               <span><span className="block text-sm font-semibold text-blue-950">{lang === "sw" ? "Matumizi ya ndani - haiuzwi" : "Internal use - not for sale"}</span><span className="mt-0.5 block text-xs leading-5 text-blue-900">{lang === "sw" ? "Kwa chakula cha mifugo, mbegu, mbolea au viungo vya jikoni. Bado itafuatiliwa kwenye stock na gharama zake zitahesabiwa ikitumika kwenye uzalishaji. Haitapatikana kwenye mauzo au katalogi." : "For feed, seed, fertilizer or kitchen ingredients. Stock remains tracked and its cost moves into production when used. It will not appear in sales or the public catalog."}</span></span>
             </label>}
@@ -1245,11 +1248,11 @@ function InventoryContent() {
                   className={INPUT} placeholder="2800" />
               </Field>}
               {!form.isInternalUse && <Field label={t("inventory.sellingPriceLabel", lang)}>
-                <CurrencyInput aria-label={t("inventory.sellingPriceLabel", lang)} value={form.sellingPrice} onChange={(value) => setForm({ ...form, sellingPrice: value })}
+                <CurrencyInput disabled={Boolean(editProduct?.variantGroupId)} aria-label={t("inventory.sellingPriceLabel", lang)} value={form.sellingPrice} onChange={(value) => setForm({ ...form, sellingPrice: value })}
                   className={INPUT} placeholder="3200" />
               </Field>}
             </div>
-            {canManageCatalog && !form.isInternalUse && <section className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+            {canManageCatalog && !form.isInternalUse && !editProduct?.variantGroupId && <section className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
               <div>
                 <h3 className="text-sm font-semibold text-gray-900">{lang === "sw" ? "Ofa ya muda" : "Scheduled sale price"}</h3>
                 <p className="mt-1 text-xs leading-5 text-gray-600">{lang === "sw" ? "Bei ya kawaida haitabadilika. Ofa itatumika kiotomatiki ndani ya muda uliochagua; muda hutumia saa ya simu yako." : "Your regular price stays unchanged. The offer applies automatically during the selected window; times use your device's local time."}</p>
@@ -1284,7 +1287,7 @@ function InventoryContent() {
               </Field>
             </div>
             {/* Wholesale section */}
-            {!form.isInternalUse && <div className="border border-gray-200 rounded-lg p-3 space-y-2">
+            {!form.isInternalUse && !editProduct?.variantGroupId && <div className="border border-gray-200 rounded-lg p-3 space-y-2">
               <p className="text-xs font-semibold text-gray-600 uppercase tracking-wide">{t("inventory.wholesaleSection", lang)}</p>
               <div className="grid grid-cols-2 gap-3">
                 <Field label={t("inventory.wholesalePriceLabel", lang)}>
